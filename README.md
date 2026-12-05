@@ -6,12 +6,12 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.0.0-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.0.0" />
+    <img src="https://img.shields.io/badge/Release-v1.1.0-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.0" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64" />
   </a>
-  <img src="https://img.shields.io/badge/Rust_+_Tauri_v2-~9.6_MB-1F2228?style=for-the-badge&logo=rust&logoColor=D4AF7A" alt="Rust + Tauri v2" />
+  <img src="https://img.shields.io/badge/Rust_+_Tauri_v2-~6_MB_RAM_(Bandeja)-1F2228?style=for-the-badge&logo=rust&logoColor=D4AF7A" alt="Rust + Tauri v2" />
   <a href="https://github.com/ArthurA32">
     <img src="https://img.shields.io/badge/Criador-ArthurA32-1F2937?style=for-the-badge&logo=github" alt="Criador ArthurA32" />
   </a>
@@ -58,14 +58,18 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo
 
 ---
 
-## 📥 Download & Uso Instantâneo
+## 📥 Download & Instalação
 
 Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
-👉 **[Baixar Auralis.exe (v1.0.0 — Windows x64 Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.1.0 Oficial (Instalador + Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
 
-- **Executável Portátil Único (`Auralis.exe`, ~9,6 MB):** não precisa instalar nada nem descompactar dezenas de DLLs. Basta baixar e abrir (pode deixar direto na Área de Trabalho ou fixar na Barra de Tarefas).
-- **Sem janelas pretas de CMD:** tanto a abertura quanto as atualizações automáticas são 100% nativas e silenciosas.
+- **Instalador Windows (`Auralis_Setup_v1.1.0_x64.exe` — Recomendado):**
+  - Instala em `%LOCALAPPDATA%\Auralis` (sem pedir permissão de Administrador / UAC);
+  - Opção pronta para **iniciar automaticamente com o Windows minimizado na bandeja**;
+  - Cria atalhos no Menu Iniciar e Área de Trabalho com desinstalador limpo.
+- **Executável Portátil (`Auralis.exe`):** versão standalone sem instalação, também utilizada pelo Auto-Updater em 1 clique.
+- **Consumo mínimo de RAM em segundo plano:** ao fechar a janela, o Auralis encerra o processo gráfico WebView2 por completo e mantém apenas o monitor nativo em Rust na bandeja (~6–10 MB de RAM).
 - **Requisitos:** Windows 10/11 (x64) com adaptador Bluetooth 4.0+ / 5.x (testado em Intel AX210).
 
 ---
@@ -117,6 +121,11 @@ Todo o protocolo wire-level do **Auralis** foi validado empiricamente em bancada
 ### 4. 🧹 Gestão Inteligente de Dispositivos
 - Botão de **excluir** em todos os cards (online e offline) com ocultação de sessão + botão **Restaurar ocultas** para evitar que caixas próximas fiquem reaparecendo contra a sua vontade.
 - Deduplicação automática via `CRC-16/IBM` do endereço Classic, impedindo duplicatas quando modelos mais novos rotacionam MAC BLE aleatório (RPA).
+
+### 5. 🔔 Monitor de Bateria em Segundo Plano (Bandeja + Notificação Nativa Windows)
+- **Economia extrema de RAM (~6–10 MB):** ao fechar a janela ou iniciar com o Windows (`--minimized`), o processo WebView2 é totalmente encerrado, mantendo apenas o núcleo leve em Rust na bandeja do sistema (perto do relógio).
+- **Monitoramento universal:** acompanha não apenas as suas caixas JBL via BLE `0x0057`, mas também **fones de ouvido e outros periféricos Bluetooth** conectados ao Windows (via `DEVPKEY_Bluetooth_Battery` nativo Win32 CfgMgr32 — zero PowerShell, < 2 ms).
+- **Notificação Toast nativa no canto inferior direito:** quando qualquer caixa ou fone atingir o limite configurado (padrão **20%**, ajustável entre 10% e 30%), o Windows dispara um alerta nativo com som avisando o **nome exato do dispositivo** e a **porcentagem** recomendando colocar para carregar (com histerese anti-spam).
 
 ---
 
@@ -173,7 +182,7 @@ Encontrou algum problema ou quer sugerir suporte a outro modelo de caixa?
 
 - **Criador & Idealizador:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))**
 - **Engenharia & Automação:** **Antigravity**
-- **Versão Vigente:** **v1.0.0 Oficial** (Windows x64 Portátil)
+- **Versão Vigente:** **v1.1.0 Oficial** (Instalador Windows x64 + Portátil)
 - **Distribuição:** **100% Gratuito** para a comunidade.
 
-> **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL. Todos os ícones, marca visual e ilustrações vetoriais presentes neste repositório são 100% autorais.
+> **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL.

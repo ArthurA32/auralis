@@ -339,6 +339,7 @@ pub fn apply_staged_update_and_spawn(staged_path: &Path) -> Result<(), String> {
     }
 
     std::process::Command::new(&cur)
+        .arg("--after-update")
         .spawn()
         .map_err(|e| format!("Nova versão aplicada, mas falhou ao reiniciar automaticamente: {e}"))?;
 

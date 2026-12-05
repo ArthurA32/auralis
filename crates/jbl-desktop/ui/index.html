@@ -90,7 +90,13 @@
             <path d="m7 10 5 5 5-5" />
             <path d="M5 20h14" />
           </svg>
-          <span id="updateCheckLabel">v1.0.0</span>
+          <span id="updateCheckLabel">v1.1.0</span>
+        </button>
+        <button class="btn-ghost btn-sm icon-only-btn" id="settingsBtn" title="Configurações, segundo plano e alertas de bateria" aria-label="Configurações">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
         </button>
         <button class="btn-ghost btn-sm icon-label-btn" id="toggleLogBtn" title="Abrir log técnico Bluetooth">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -140,6 +146,15 @@
             <p>Procurando caixas de som via Bluetooth LE...</p>
             <small>Ligue uma caixa compatível por perto. Apenas dispositivos reais são exibidos.</small>
           </div>
+        </div>
+
+        <!-- Outros periféricos Bluetooth monitorados pelo Windows (fones, headsets, etc.) -->
+        <div id="otherPeripheralsSection" class="peripherals-section hidden">
+          <div class="section-head">
+            <h2>Outros Periféricos Bluetooth</h2>
+            <span class="chip-muted" id="peripheralsHint">Monitor de bateria ativo • alerta em ≤ 20%</span>
+          </div>
+          <div id="otherPeripheralsGrid" class="peripherals-grid"></div>
         </div>
       </section>
 
@@ -362,6 +377,87 @@
           <button class="btn-ghost btn-sm" id="updateLaterBtn">Depois</button>
           <button class="btn-primary" id="updateDownloadBtn">Baixar Atualização</button>
           <button class="btn-primary hidden" id="updateRestartBtn">Instalar e Reiniciar Agora</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal de Configurações, Segundo Plano e Alertas de Bateria -->
+    <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+      <div class="modal-card settings-card">
+        <div class="modal-head">
+          <div>
+            <span class="badge gold">Segundo Plano &amp; Monitoramento</span>
+            <h2 id="settingsModalTitle">Configurações do Auralis</h2>
+            <p class="subtitle">Monitoramento ultraleve na bandeja (~6 MB RAM) com alertas nativos do Windows</p>
+          </div>
+          <button class="btn-ghost btn-sm" id="closeSettingsModalBtn">Fechar</button>
+        </div>
+
+        <div class="settings-list">
+          <div class="control-row">
+            <div>
+              <div class="control-title">Minimizar para a bandeja ao fechar</div>
+              <div class="control-desc">Fecha a janela gráfica para economizar RAM e mantém só o monitor em segundo plano</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="cfgMinimizeTray" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="control-row">
+            <div>
+              <div class="control-title">Iniciar com o Windows</div>
+              <div class="control-desc">Abre silenciosamente na bandeja ao ligar o PC para monitorar baterias</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="cfgStartWindows" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="divider compact"></div>
+
+          <div class="control-row">
+            <div>
+              <div class="control-title">Notificação de bateria baixa</div>
+              <div class="control-desc">Exibe aviso nativo no canto inferior direito recomendando carregar</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="cfgBatteryAlert" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="threshold-block">
+            <div class="control-title">Avisar quando a bateria atingir:</div>
+            <div class="threshold-pills" id="thresholdPills">
+              <button type="button" class="preset-pill" data-threshold="10">10%</button>
+              <button type="button" class="preset-pill" data-threshold="15">15%</button>
+              <button type="button" class="preset-pill active" data-threshold="20">20%</button>
+              <button type="button" class="preset-pill" data-threshold="25">25%</button>
+              <button type="button" class="preset-pill" data-threshold="30">30%</button>
+            </div>
+          </div>
+
+          <div class="control-row">
+            <div>
+              <div class="control-title">Monitorar fones e outros periféricos Bluetooth</div>
+              <div class="control-desc">Lê a bateria de fones (ex: Buds, headsets) conectados ao Windows</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="cfgMonitorOthers" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="modal-actions settings-footer">
+          <button class="btn-ghost btn-sm" id="btnHideToTrayNow" title="Fecha a janela e continua na bandeja">Ir para bandeja</button>
+          <div class="settings-footer-right">
+            <button class="btn-secondary btn-sm" id="btnTestBatteryToast">Testar notificação</button>
+            <button class="btn-primary btn-sm" id="btnSaveSettings">Salvar</button>
+          </div>
         </div>
       </div>
     </div>

@@ -1,18 +1,23 @@
 //! Backend Tauri v2 do Auralis Audio Control para Windows (100% Bluetooth real via `jbl-core`).
 
+mod notifier;
 mod updater;
 
 use jbl_core::{
-    crc16_mac_u64, lookup_product, parse_mac_str, AaFrame, Advanced5BandEqState,
-    Advanced7BandEqState, BatteryReading, ContinuousBleScanner, DeviceRole, DiscoveredSpeaker,
-    EqEngine, JblSpeakerSession, LinkMode, SimpleEqState, SpeakerDevInfo,
+    crc16_mac_u64, list_windows_bt_batteries, lookup_product, parse_mac_str, AaFrame,
+    Advanced5BandEqState, Advanced7BandEqState, BatteryReading, BtPeripheralBattery,
+    ContinuousBleScanner, DeviceRole, DiscoveredSpeaker, EqEngine, JblSpeakerSession, LinkMode,
+    SimpleEqState, SpeakerDevInfo,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::Mutex as TokioMutex;
 use tracing::{info, warn};
 
@@ -96,8 +101,31 @@ pub struct WireLogEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub minimize_to_tray: bool,
+    pub start_with_windows: bool,
+    pub battery_alert_enabled: bool,
+    pub battery_alert_threshold: u8,
+    pub monitor_other_bt_peripherals: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            minimize_to_tray: true,
+            start_with_windows: false,
+            battery_alert_enabled: true,
+            battery_alert_threshold: 20,
+            monitor_other_bt_peripherals: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotDto {
     pub speakers: Vec<SpeakerCardDto>,
+    pub other_peripherals: Vec<BtPeripheralBattery>,
     pub active_ble_mac: Option<String>,
     pub dismissed_count: usize,
     pub logs: Vec<WireLogEntry>,
@@ -119,10 +147,18 @@ pub struct AppState {
     active: TokioMutex<Option<ActiveSession>>,
     saved: StdMutex<Vec<SavedSpeaker>>,
     saved_path: PathBuf,
+    settings: StdMutex<AppSettings>,
+    settings_path: PathBuf,
+    toast_icon_path: PathBuf,
+    other_peripherals: StdMutex<Vec<BtPeripheralBattery>>,
+    /// Mapa dispositivo -> ultimo % alertado (histerese anti-spam para notificacoes de bateria baixa).
+    alerted_batteries: StdMutex<HashMap<String, u8>>,
     /// Identidades ocultadas manualmente pelo usuario na sessao atual (limpas ao clicar em Restaurar / Atualizar).
     dismissed: StdMutex<HashSet<String>>,
     /// Caminho do binario ja baixado e verificado via SHA-256 aguardando reinicio.
     staged_update: StdMutex<Option<PathBuf>>,
+    /// True somente quando o usuario pede "Sair completamente" ou durante reinicio de auto-update.
+    quitting: AtomicBool,
     logs: StdMutex<VecDeque<WireLogEntry>>,
 }
 
@@ -264,6 +300,16 @@ impl AppState {
         let dir = base_dir.join("Auralis");
         let _ = std::fs::create_dir_all(&dir);
         let saved_path = dir.join("saved_devices.json");
+        let settings_path = dir.join("settings.json");
+        let toast_icon_path = notifier::ensure_toast_registration(&dir);
+
+        let mut settings = std::fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
+            .unwrap_or_default();
+        settings.start_with_windows = notifier::is_autostart_enabled();
+        settings.battery_alert_threshold = settings.battery_alert_threshold.clamp(5, 50);
+
         let legacy_path = base_dir.join("JblPortableWin").join("saved_devices.json");
         let raw_saved = std::fs::read_to_string(&saved_path)
             .or_else(|_| std::fs::read_to_string(&legacy_path))
@@ -274,7 +320,7 @@ impl AppState {
             .unwrap_or_default();
 
         // Limpa automaticamente duplicatas antigas (ex: Flip 7 com MACs BLE rotacionados),
-        // atualiza caminhos para os SVGs autorais do Auralis e migra de JblPortableWin
+        // sincroniza caminhos das fotos 3D reais das caixas e migra de JblPortableWin
         let mut img_migrated = false;
         for sv in saved.iter_mut() {
             let expected_img = resolve_speaker_image(&sv.slug, sv.mid);
@@ -294,9 +340,21 @@ impl AppState {
             active: TokioMutex::new(None),
             saved: StdMutex::new(saved),
             saved_path,
+            settings: StdMutex::new(settings),
+            settings_path,
+            toast_icon_path,
+            other_peripherals: StdMutex::new(Vec::new()),
+            alerted_batteries: StdMutex::new(HashMap::new()),
             dismissed: StdMutex::new(HashSet::new()),
             staged_update: StdMutex::new(None),
+            quitting: AtomicBool::new(false),
             logs: StdMutex::new(VecDeque::with_capacity(MAX_WIRE_LOGS)),
+        }
+    }
+
+    fn persist_settings_locked(&self, cfg: &AppSettings) {
+        if let Ok(json) = serde_json::to_string_pretty(cfg) {
+            let _ = std::fs::write(&self.settings_path, json);
         }
     }
 
@@ -703,8 +761,37 @@ impl AppState {
             .map(|q| q.iter().cloned().collect())
             .unwrap_or_default();
 
+        let monitor_others = self
+            .settings
+            .lock()
+            .map(|s| s.monitor_other_bt_peripherals)
+            .unwrap_or(true);
+        let other_peripherals: Vec<BtPeripheralBattery> = if monitor_others {
+            self.other_peripherals
+                .lock()
+                .map(|list| {
+                    list.iter()
+                        .filter(|p| {
+                            !cards.iter().any(|c| {
+                                p.mac
+                                    .as_deref()
+                                    .zip(c.classic_mac.as_deref())
+                                    .map(|(a, b)| a.eq_ignore_ascii_case(b))
+                                    .unwrap_or(false)
+                                    || p.name.eq_ignore_ascii_case(&c.display_name)
+                            })
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
         SnapshotDto {
             speakers: cards,
+            other_peripherals,
             active_ble_mac,
             dismissed_count,
             logs,
@@ -712,11 +799,37 @@ impl AppState {
     }
 }
 
-fn resolve_speaker_image(slug: &str, _mid: u8) -> String {
-    match slug {
-        "boombox3" => "assets/speakers/boombox.svg".to_string(),
-        "xtreme4" => "assets/speakers/xtreme.svg".to_string(),
-        "flip7" => "assets/speakers/flip.svg".to_string(),
+fn coarse_3bit_to_percent(b3: u8) -> u8 {
+    match b3.min(7) {
+        0 => 5,
+        1 => 15,
+        2 => 30,
+        3 => 45,
+        4 => 60,
+        5 => 75,
+        6 => 90,
+        _ => 100,
+    }
+}
+
+fn resolve_speaker_image(slug: &str, mid: u8) -> String {
+    match (slug, mid) {
+        ("boombox3", 0x08) => "assets/speakers/boombox3/08_camo.png".to_string(),
+        ("boombox3", _) => "assets/speakers/boombox3/00_black.png".to_string(),
+        ("xtreme4", 0x03) => "assets/speakers/xtreme4/03_blue.png".to_string(),
+        ("xtreme4", 0x08 | 0x13) => "assets/speakers/xtreme4/13_camo.png".to_string(),
+        ("xtreme4", 0x12) => "assets/speakers/xtreme4/12_tml.png".to_string(),
+        ("xtreme4", _) => "assets/speakers/xtreme4/01_black.png".to_string(),
+        ("flip7", 0x02) => "assets/speakers/flip7/02_red.png".to_string(),
+        ("flip7", 0x03) => "assets/speakers/flip7/03_blue.png".to_string(),
+        ("flip7", 0x04) => "assets/speakers/flip7/04_white.png".to_string(),
+        ("flip7", 0x08) => "assets/speakers/flip7/08_sand.png".to_string(),
+        ("flip7", 0x10) => "assets/speakers/flip7/10_pink.png".to_string(),
+        ("flip7", 0x12) => "assets/speakers/flip7/12_tomorrowland.png".to_string(),
+        ("flip7", 0x13) => "assets/speakers/flip7/13_camo.png".to_string(),
+        ("flip7", 0x14) => "assets/speakers/flip7/14_purple.png".to_string(),
+        ("flip7", 0x18) => "assets/speakers/flip7/18_turquoise.png".to_string(),
+        ("flip7", _) => "assets/speakers/flip7/01_black.png".to_string(),
         _ => "assets/speakers/generic.svg".to_string(),
     }
 }
@@ -1442,12 +1555,195 @@ async fn apply_update_and_restart(
     }
 
     updater::apply_staged_update_and_spawn(&staged)?;
+    state.quitting.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())
 }
 
+#[tauri::command]
+fn get_app_settings(state: State<'_, AppState>) -> AppSettings {
+    let mut cfg = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    cfg.start_with_windows = notifier::is_autostart_enabled();
+    cfg
+}
+
+#[tauri::command]
+fn update_app_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut settings: AppSettings,
+) -> Result<AppSettings, String> {
+    settings.battery_alert_threshold = settings.battery_alert_threshold.clamp(5, 50);
+    notifier::set_autostart_enabled(settings.start_with_windows)?;
+    if let Ok(mut guard) = state.settings.lock() {
+        *guard = settings.clone();
+        state.persist_settings_locked(&guard);
+    }
+    // Reseta histerese caso o usuario mude o limite para que avalie o novo patamar imediatamente
+    if let Ok(mut alerted) = state.alerted_batteries.lock() {
+        alerted.clear();
+    }
+    state.push_log(
+        "INFO",
+        "CONFIG",
+        format!(
+            "Configurações salvas (Bandeja={}, AutoStart={}, Alerta={} em {}%, OutrosBT={})",
+            settings.minimize_to_tray,
+            settings.start_with_windows,
+            settings.battery_alert_enabled,
+            settings.battery_alert_threshold,
+            settings.monitor_other_bt_peripherals
+        ),
+    );
+    let _ = app.emit("speakers-updated", ());
+    Ok(settings)
+}
+
+#[tauri::command]
+fn test_battery_notification(state: State<'_, AppState>) -> Result<(), String> {
+    let threshold = state
+        .settings
+        .lock()
+        .map(|s| s.battery_alert_threshold)
+        .unwrap_or(20);
+    let sample_name = state
+        .other_peripherals
+        .lock()
+        .ok()
+        .and_then(|v| v.first().map(|p| p.name.clone()))
+        .or_else(|| {
+            state
+                .saved
+                .lock()
+                .ok()
+                .and_then(|v| v.first().map(|s| s.name.clone()))
+        })
+        .unwrap_or_else(|| "JBL Boombox 3".to_string());
+    notifier::show_battery_toast(&state.toast_icon_path, &sample_name, threshold, true)?;
+    state.push_log(
+        "INFO",
+        "ALERTA",
+        format!("Notificação de teste disparada ({sample_name} em {threshold}%)"),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_to_tray(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        // Fecha o WebView2 por completo para liberar ~45 MB de RAM e manter apenas o daemon Rust (~6 MB)
+        let _ = win.close();
+    }
+    Ok(())
+}
+
+/// Cria (ou traz para frente) a janela principal do Auralis sob demanda.
+/// Quando fechada para a bandeja, o WebView2 é destruído e o processo fica em ~6-10 MB de RAM.
+fn open_or_focus_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return;
+    }
+
+    match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("Auralis")
+        .inner_size(1160.0, 760.0)
+        .min_inner_size(940.0, 640.0)
+        .resizable(true)
+        .center()
+        .background_color(tauri::window::Color(0x10, 0x11, 0x13, 0xFF))
+        .build()
+    {
+        Ok(win) => {
+            let app_on_close = app.clone();
+            win.on_window_event(move |ev| {
+                if let tauri::WindowEvent::CloseRequested { .. } = ev {
+                    let st = app_on_close.state::<AppState>();
+                    let min_to_tray = st
+                        .settings
+                        .lock()
+                        .map(|s| s.minimize_to_tray)
+                        .unwrap_or(true);
+                    if !min_to_tray {
+                        st.quitting.store(true, Ordering::SeqCst);
+                    } else {
+                        info!("Janela fechada para a bandeja — WebView2 encerrado para economia máxima de RAM");
+                    }
+                }
+            });
+            let _ = win.set_focus();
+        }
+        Err(e) => warn!("Falha ao abrir janela principal: {e}"),
+    }
+}
+
+fn evaluate_battery_alert(
+    state: &AppState,
+    key: &str,
+    device_name: &str,
+    percent: u8,
+    charging: bool,
+    threshold: u8,
+) {
+    if charging {
+        if let Ok(mut map) = state.alerted_batteries.lock() {
+            map.remove(key);
+        }
+        return;
+    }
+
+    if percent >= threshold.saturating_add(5) {
+        if let Ok(mut map) = state.alerted_batteries.lock() {
+            map.remove(key);
+        }
+        return;
+    }
+
+    if percent <= threshold {
+        let should_fire = if let Ok(mut map) = state.alerted_batteries.lock() {
+            match map.get(key).copied() {
+                None => {
+                    map.insert(key.to_string(), percent);
+                    true
+                }
+                // Re-alerta apenas se cair para nível crítico (<= 10%) após alerta inicial > 10%
+                Some(prev) if percent <= 10 && prev > 10 => {
+                    map.insert(key.to_string(), percent);
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+
+        if should_fire {
+            if let Err(e) =
+                notifier::show_battery_toast(&state.toast_icon_path, device_name, percent, false)
+            {
+                warn!("Falha ao disparar Toast de bateria baixa: {e}");
+                state.push_log("ERR", "ALERTA", format!("Falha Toast: {e}"));
+            } else {
+                state.push_log(
+                    "INFO",
+                    "ALERTA",
+                    format!("Notificação de bateria baixa enviada: {device_name} ({percent}%)"),
+                );
+            }
+        }
+    }
+}
+
 pub fn run() {
     updater::cleanup_old_binary();
+
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -1460,18 +1756,83 @@ pub fn run() {
     let scanner_ref = Arc::clone(&state.scanner);
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            open_or_focus_main_window(app);
+        }))
         .manage(state)
         .setup(move |app| {
             let handle = app.handle().clone();
             let handle_bg = handle.clone();
             let handle_upd = handle.clone();
+            let handle_bat = handle.clone();
             let scanner_bg = Arc::clone(&scanner_ref);
 
-            // Inicia o scanner WinRT BLE em uma thread MTA dedicada (nunca bloqueia nem chama WinRT .get() na thread STA da GUI)
+            // 1) Ícone na Bandeja do Windows (System Tray)
+            let open_item = MenuItemBuilder::with_id("open", "Abrir Auralis").build(app)?;
+            let test_item =
+                MenuItemBuilder::with_id("test_alert", "Testar alerta de bateria").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", "Sair completamente").build(app)?;
+            let tray_menu = MenuBuilder::new(app)
+                .items(&[&open_item, &test_item, &quit_item])
+                .build()?;
+
+            let tray_icon = tauri::image::Image::from_bytes(notifier::EMBEDDED_ICON_PNG)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+
+            TrayIconBuilder::with_id("auralis-tray")
+                .icon(tray_icon)
+                .tooltip("Auralis — Monitor Bluetooth em segundo plano")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app_h, ev| match ev.id().as_ref() {
+                    "open" => open_or_focus_main_window(app_h),
+                    "test_alert" => {
+                        let st = app_h.state::<AppState>();
+                        let threshold = st
+                            .settings
+                            .lock()
+                            .map(|s| s.battery_alert_threshold)
+                            .unwrap_or(20);
+                        let _ = notifier::show_battery_toast(
+                            &st.toast_icon_path,
+                            "Periférico Bluetooth",
+                            threshold,
+                            true,
+                        );
+                    }
+                    "quit" => {
+                        let st = app_h.state::<AppState>();
+                        st.quitting.store(true, Ordering::SeqCst);
+                        app_h.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = ev
+                    {
+                        open_or_focus_main_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            // Abre a janela normalmente, exceto se iniciado com --minimized pelo Windows Startup
+            if !start_minimized {
+                open_or_focus_main_window(&handle);
+            } else {
+                info!("Auralis iniciado minimizado na bandeja (modo economia máxima de RAM)");
+            }
+
+            // 2) Scanner WinRT BLE em thread MTA dedicada
             std::thread::spawn(move || {
                 let emit_handle = handle_bg.clone();
                 match ContinuousBleScanner::start(move || {
-                    let _ = emit_handle.emit("speakers-updated", ());
+                    if emit_handle.get_webview_window("main").is_some() {
+                        let _ = emit_handle.emit("speakers-updated", ());
+                    }
                 }) {
                     Ok(scanner) => {
                         if let Ok(mut g) = scanner_bg.lock() {
@@ -1484,7 +1845,9 @@ pub fn run() {
                             "Scanner BLE continuo (0x0057, TTL 120s) iniciado no adaptador Windows",
                         );
                         info!("Scanner BLE continuo iniciado");
-                        let _ = handle_bg.emit("speakers-updated", ());
+                        if handle_bg.get_webview_window("main").is_some() {
+                            let _ = handle_bg.emit("speakers-updated", ());
+                        }
                     }
                     Err(e) => {
                         warn!("Falha ao iniciar scanner BLE continuo: {e}");
@@ -1494,9 +1857,147 @@ pub fn run() {
                 }
             });
 
-            // Consulta silenciosa de atualizações no GitHub 3s após abrir
+            // 3) Monitor ultraleve de bateria em segundo plano (Caixas JBL + Fones/Periféricos BT do Windows)
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                // Carrega periféricos BT imediatamente para exibir na UI sem atraso
+                {
+                    let st = handle_bat.state::<AppState>();
+                    let initial = tokio::task::spawn_blocking(list_windows_bt_batteries)
+                        .await
+                        .unwrap_or_default();
+                    if let Ok(mut guard) = st.other_peripherals.lock() {
+                        *guard = initial;
+                    }
+                    if handle_bat.get_webview_window("main").is_some() {
+                        let _ = handle_bat.emit("speakers-updated", ());
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let mut tick = tokio::time::interval(Duration::from_secs(20));
+                loop {
+                    tick.tick().await;
+                    let st = handle_bat.state::<AppState>();
+                    let cfg = st.settings.lock().map(|s| s.clone()).unwrap_or_default();
+
+                    // Lê baterias de fones e outros periféricos Bluetooth via CfgMgr32 (~1-2 ms, zero PowerShell)
+                    let bt_others = if cfg.monitor_other_bt_peripherals {
+                        tokio::task::spawn_blocking(list_windows_bt_batteries)
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+
+                    if let Ok(mut guard) = st.other_peripherals.lock() {
+                        *guard = bt_others.clone();
+                    }
+
+                    if cfg.battery_alert_enabled {
+                        // A) Verifica caixas JBL detectadas no BLE / sessão GATT aberta
+                        let active_snap = {
+                            let ag = st.active.lock().await;
+                            ag.as_ref().map(|a| {
+                                (
+                                    a.ble_mac.clone(),
+                                    a.last_info.name.clone(),
+                                    a.last_info.battery,
+                                )
+                            })
+                        };
+                        let live_jbl: Vec<DiscoveredSpeaker> = st
+                            .scanner
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.snapshot(BLE_TTL)))
+                            .unwrap_or_default();
+                        let saved_list = st.saved.lock().map(|g| g.clone()).unwrap_or_default();
+
+                        let mut known_jbl_macs: Vec<String> = Vec::new();
+                        for sp in &live_jbl {
+                            let live_classic =
+                                sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str());
+                            if let Some(cm) = live_classic {
+                                known_jbl_macs.push(cm.to_uppercase());
+                            }
+                            let saved_match = saved_list.iter().find(|s| {
+                                same_identity(
+                                    s.pid,
+                                    s.classic_mac_crc,
+                                    s.classic_mac.as_deref(),
+                                    &s.ble_mac,
+                                    sp.adv.pid,
+                                    sp.adv.classic_mac_crc,
+                                    live_classic,
+                                    &sp.ble_mac,
+                                )
+                            });
+                            let disp_name = saved_match
+                                .map(|s| s.name.clone())
+                                .filter(|n| !n.is_empty())
+                                .or_else(|| sp.paired_classic.as_ref().map(|p| p.name.clone()))
+                                .unwrap_or_else(|| sp.model_name.clone());
+
+                            let (pct, charging) = if let Some((ref amac, _, Some(ab))) = active_snap
+                            {
+                                if amac.eq_ignore_ascii_case(&sp.ble_mac) {
+                                    (ab.percent, ab.charging)
+                                } else {
+                                    (coarse_3bit_to_percent(sp.adv.battery_coarse_3bit), false)
+                                }
+                            } else {
+                                (coarse_3bit_to_percent(sp.adv.battery_coarse_3bit), false)
+                            };
+
+                            let key = canonical_dismiss_key(
+                                sp.adv.pid,
+                                sp.adv.classic_mac_crc,
+                                live_classic,
+                                &sp.ble_mac,
+                            );
+                            evaluate_battery_alert(
+                                &st,
+                                &key,
+                                &disp_name,
+                                pct,
+                                charging,
+                                cfg.battery_alert_threshold,
+                            );
+                        }
+
+                        // B) Verifica outros periféricos Bluetooth do Windows (fones, headsets, etc.)
+                        for p in &bt_others {
+                            if let Some(ref pmac) = p.mac {
+                                if known_jbl_macs.iter().any(|m| m.eq_ignore_ascii_case(pmac)) {
+                                    continue;
+                                }
+                            }
+                            let key = format!(
+                                "bt:{}",
+                                p.mac
+                                    .as_deref()
+                                    .unwrap_or(&p.name)
+                                    .to_ascii_uppercase()
+                            );
+                            evaluate_battery_alert(
+                                &st,
+                                &key,
+                                &p.name,
+                                p.percent,
+                                false,
+                                cfg.battery_alert_threshold,
+                            );
+                        }
+                    }
+
+                    if handle_bat.get_webview_window("main").is_some() {
+                        let _ = handle_bat.emit("speakers-updated", ());
+                    }
+                }
+            });
+
+            // 4) Consulta silenciosa de atualizações no GitHub 4s após abrir
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(4)).await;
                 if let Ok(res) = updater::check_latest_release().await {
                     if res.update_available {
                         let st = handle_upd.state::<AppState>();
@@ -1505,17 +2006,21 @@ pub fn run() {
                             "UPDATE",
                             format!("Atualização v{} detectada no GitHub Releases", res.latest_version),
                         );
-                        let _ = handle_upd.emit("update-available", res);
+                        if handle_upd.get_webview_window("main").is_some() {
+                            let _ = handle_upd.emit("update-available", res);
+                        }
                     }
                 }
             });
 
-            // Heartbeat leve a cada 3s para manter status A2DP do Windows e TTL sincronizados na UI
+            // 5) Heartbeat leve a cada 3s APENAS enquanto a janela estiver aberta (0% CPU na bandeja!)
             tauri::async_runtime::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(3));
                 loop {
                     tick.tick().await;
-                    let _ = handle.emit("speakers-updated", ());
+                    if handle.get_webview_window("main").is_some() {
+                        let _ = handle.emit("speakers-updated", ());
+                    }
                 }
             });
 
@@ -1538,12 +2043,30 @@ pub fn run() {
             check_for_updates,
             download_update,
             apply_update_and_restart,
+            get_app_settings,
+            update_app_settings,
+            test_battery_notification,
+            hide_to_tray,
         ])
         .build(tauri::generate_context!())
         .expect("Falha ao inicializar aplicacao Tauri v2");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, .. } => {
+            let st = app_handle.state::<AppState>();
+            if !st.quitting.load(Ordering::SeqCst) {
+                let min_to_tray = st
+                    .settings
+                    .lock()
+                    .map(|s| s.minimize_to_tray)
+                    .unwrap_or(true);
+                if min_to_tray {
+                    // Mantém o daemon Rust rodando silenciosamente na bandeja (~6 MB RAM)
+                    api.prevent_exit();
+                }
+            }
+        }
+        RunEvent::Exit => {
             let st = app_handle.state::<AppState>();
             if let Ok(mut sc) = st.scanner.lock() {
                 if let Some(s) = sc.take() {
@@ -1556,6 +2079,7 @@ pub fn run() {
                 }
             };
         }
+        _ => {}
     });
 }
 

@@ -12,12 +12,14 @@ const SVG = {
   battery: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="17" height="10" rx="2.5"/><line x1="22" y1="10.5" x2="22" y2="13.5"/></svg>`,
   partyboost: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z"/></svg>`,
   auracast: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>`,
+  headphones: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>`,
 };
 
 const state = {
   tab: "products",
   partyProto: "partyboost", // "partyboost" | "auracast"
   speakers: [],
+  otherPeripherals: [],
   activeBleMac: null,
   dismissedCount: 0,
   detail: null,
@@ -27,10 +29,17 @@ const state = {
   eqDraft5: [0, 0, 0, 0, 0],
   eqDraft7: [0, 0, 0, 0, 0, 0, 0],
   eqActiveCategory: null,
-  appVersion: "1.0.0",
+  appVersion: "1.1.0",
   updateInfo: null,
   updateDownloading: false,
   updateReady: false,
+  settings: {
+    minimize_to_tray: true,
+    start_with_windows: false,
+    battery_alert_enabled: true,
+    battery_alert_threshold: 20,
+    monitor_other_bt_peripherals: true,
+  },
 };
 
 let toastTimer = null;
@@ -103,6 +112,7 @@ async function fetchSnapshot() {
   try {
     const snap = await invoke("get_speakers_snapshot");
     state.speakers = snap.speakers || [];
+    state.otherPeripherals = snap.other_peripherals || [];
     state.activeBleMac = snap.active_ble_mac || null;
     state.dismissedCount = snap.dismissed_count || 0;
     state.logs = snap.logs || [];
@@ -120,12 +130,51 @@ async function fetchSnapshot() {
     }
 
     renderProducts();
+    renderOtherPeripherals();
     renderPartyTogether();
     renderActiveDock();
     renderLogs();
   } catch (e) {
     console.error("get_speakers_snapshot falhou:", e);
   }
+}
+
+function renderOtherPeripherals() {
+  const sec = document.getElementById("otherPeripheralsSection");
+  const grid = document.getElementById("otherPeripheralsGrid");
+  const hint = document.getElementById("peripheralsHint");
+  const list = state.otherPeripherals || [];
+
+  if (!list.length) {
+    sec.classList.add("hidden");
+    return;
+  }
+
+  sec.classList.remove("hidden");
+  const lim = state.settings.battery_alert_threshold ?? 20;
+  hint.textContent = state.settings.battery_alert_enabled
+    ? `Monitor de bateria ativo • alerta nativo em ≤ ${lim}%`
+    : "Monitoramento visível • alertas pausados";
+
+  grid.innerHTML = list.map((p) => {
+    const cls = batteryColorClass(p.percent, false);
+    const isLow = p.percent <= lim;
+    return `
+      <div class="peripheral-card ${isLow ? "low-batt" : ""}">
+        <div class="peripheral-top">
+          <div class="peripheral-icon">${SVG.headphones}</div>
+          <div class="peripheral-meta">
+            <div class="peripheral-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
+            <div class="peripheral-sub">${escapeHtml(p.transport)}${p.mac ? ` • ${p.mac}` : ""}${isLow ? " • Recomendo carregar" : ""}</div>
+          </div>
+          <div class="peripheral-pct ${cls}">${p.percent}%</div>
+        </div>
+        <div class="mini-bar">
+          <div class="mini-bar-fill ${cls}" style="width: ${p.percent}%"></div>
+        </div>
+      </div>
+    `;
+  }).join("");
 }
 
 function renderActiveDock() {
@@ -1145,8 +1194,86 @@ listen("update-progress", (ev) => {
 
 invoke("get_app_version")
   .then((v) => {
-    state.appVersion = v || "1.0.0";
+    state.appVersion = v || "1.1.0";
     updateTopbarBadge();
+  })
+  .catch(() => {});
+
+// ==================== SETTINGS & BATTERY MONITOR ====================
+let draftThreshold = 20;
+
+function syncSettingsModalUi(cfg) {
+  document.getElementById("cfgMinimizeTray").checked = Boolean(cfg.minimize_to_tray);
+  document.getElementById("cfgStartWindows").checked = Boolean(cfg.start_with_windows);
+  document.getElementById("cfgBatteryAlert").checked = Boolean(cfg.battery_alert_enabled);
+  document.getElementById("cfgMonitorOthers").checked = Boolean(cfg.monitor_other_bt_peripherals);
+  draftThreshold = Number(cfg.battery_alert_threshold || 20);
+  document.querySelectorAll("#thresholdPills [data-threshold]").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.threshold) === draftThreshold);
+  });
+}
+
+document.querySelectorAll("#thresholdPills [data-threshold]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    draftThreshold = Number(btn.dataset.threshold);
+    document.querySelectorAll("#thresholdPills [data-threshold]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.threshold) === draftThreshold);
+    });
+  });
+});
+
+document.getElementById("settingsBtn").addEventListener("click", async () => {
+  try {
+    const cfg = await invoke("get_app_settings");
+    if (cfg) state.settings = cfg;
+  } catch (_) {}
+  syncSettingsModalUi(state.settings);
+  document.getElementById("settingsModal").classList.remove("hidden");
+});
+
+document.getElementById("closeSettingsModalBtn").addEventListener("click", () => {
+  document.getElementById("settingsModal").classList.add("hidden");
+});
+
+document.getElementById("btnSaveSettings").addEventListener("click", async () => {
+  const payload = {
+    minimize_to_tray: document.getElementById("cfgMinimizeTray").checked,
+    start_with_windows: document.getElementById("cfgStartWindows").checked,
+    battery_alert_enabled: document.getElementById("cfgBatteryAlert").checked,
+    battery_alert_threshold: draftThreshold,
+    monitor_other_bt_peripherals: document.getElementById("cfgMonitorOthers").checked,
+  };
+  try {
+    const saved = await invoke("update_app_settings", { settings: payload });
+    state.settings = saved;
+    document.getElementById("settingsModal").classList.add("hidden");
+    showToast("Configurações salvas!");
+    await fetchSnapshot();
+  } catch (e) {
+    showToast(`Erro ao salvar configurações: ${e}`, true);
+  }
+});
+
+document.getElementById("btnTestBatteryToast").addEventListener("click", async () => {
+  try {
+    await invoke("test_battery_notification");
+    showToast("Notificação enviada para o canto inferior direito do Windows!");
+  } catch (e) {
+    showToast(`Erro ao enviar notificação: ${e}`, true);
+  }
+});
+
+document.getElementById("btnHideToTrayNow").addEventListener("click", async () => {
+  document.getElementById("settingsModal").classList.add("hidden");
+  await invoke("hide_to_tray");
+});
+
+invoke("get_app_settings")
+  .then((cfg) => {
+    if (cfg) {
+      state.settings = cfg;
+      renderOtherPeripherals();
+    }
   })
   .catch(() => {});
 

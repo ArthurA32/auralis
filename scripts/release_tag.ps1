@@ -95,11 +95,20 @@ if ($CloudOnly) {
     exit 0
 }
 
-# Prepara dist/Auralis.exe + SHA-256 e publica GitHub Release via REST API
+# Prepara dist/Auralis.exe + SHA-256 + Instalador NSIS (se instalado) e publica GitHub Release via REST API
 New-Item -ItemType Directory -Force -Path "dist" | Out-Null
 Copy-Item "target\release\auralis.exe" "dist\Auralis.exe" -Force
 $sha = (Get-FileHash "dist\Auralis.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
 "$sha  Auralis.exe" | Set-Content -Path "dist\Auralis.exe.sha256" -NoNewline -Encoding ascii
+
+$assetsToUpload = @("Auralis.exe", "Auralis.exe.sha256")
+$makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+if ((Test-Path $makensis) -and (Test-Path "installer\auralis.nsi")) {
+    & $makensis "/DAPP_VERSION=$Version" "installer\auralis.nsi"
+    if ($LASTEXITCODE -eq 0 -and (Test-Path "dist\Auralis_Setup_v${Version}_x64.exe")) {
+        $assetsToUpload += "Auralis_Setup_v${Version}_x64.exe"
+    }
+}
 
 $headers = @{
     Authorization = "Bearer $tok"
@@ -110,7 +119,7 @@ $headers = @{
 $relBody = @{
     tag_name               = $tag
     name                   = "Auralis $tag"
-    body                   = $(if ($Notes) { $Notes } else { "Atualização Auralis $tag para Windows x64.`n`nSHA-256: ``$sha``" })
+    body                   = $(if ($Notes) { $Notes } else { "Atualização Auralis $tag para Windows x64 (Instalador + Portátil).`n`nSHA-256 (``Auralis.exe``): ``$sha``" })
     draft                  = $false
     prerelease             = $false
     generate_release_notes = [string]::IsNullOrWhiteSpace($Notes)
@@ -119,7 +128,7 @@ $relBody = @{
 $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/ArthurA32/auralis/releases" -Headers $headers -Body $relBody -ContentType "application/json"
 $uploadBase = ($rel.upload_url -replace '\{\?name,label\}$', '')
 
-foreach ($asset in @("Auralis.exe", "Auralis.exe.sha256")) {
+foreach ($asset in $assetsToUpload) {
     $filePath = Join-Path $root "dist\$asset"
     $ctype = if ($asset.EndsWith(".exe")) { "application/octet-stream" } else { "text/plain" }
     $upHeaders = @{
