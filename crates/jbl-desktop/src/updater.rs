@@ -113,20 +113,130 @@ pub fn cleanup_old_binary() {
     }
 }
 
-/// Consulta `GET /repos/ArthurA32/auralis/releases/latest` no GitHub.
+/// Fallback sem limite de API (`api.github.com` tem cota de 60 req/h por IP em CGNAT):
+/// resolve `https://github.com/{OWNER}/{REPO}/releases/latest` -> redirect `.../releases/tag/vX.Y.Z`
+/// e valida a URL direta de download `.../releases/download/vX.Y.Z/Auralis.exe`.
+async fn check_latest_via_web_redirect() -> Result<UpdateCheckResult, String> {
+    let web_url = format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest");
+    let no_redir = reqwest::Client::builder()
+        .user_agent(format!("Auralis/{CURRENT_VERSION}"))
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| format!("Falha HTTP (redirect): {e}"))?;
+
+    let resp = no_redir
+        .get(&web_url)
+        .send()
+        .await
+        .map_err(|e| format!("Sem conexão com github.com: {e}"))?;
+
+    let location = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let Some(loc) = location else {
+        // Sem releases publicadas ainda (redireciona para /releases ou retorna 200)
+        return Ok(UpdateCheckResult {
+            current_version: CURRENT_VERSION.to_string(),
+            latest_version: CURRENT_VERSION.to_string(),
+            tag_name: format!("v{CURRENT_VERSION}"),
+            update_available: false,
+            release_notes: String::new(),
+            html_url: format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"),
+            download_url: None,
+            sha256_url: None,
+            size_bytes: None,
+        });
+    };
+
+    let Some(tag) = extract_tag_from_release_url(&loc) else {
+        return Ok(UpdateCheckResult {
+            current_version: CURRENT_VERSION.to_string(),
+            latest_version: CURRENT_VERSION.to_string(),
+            tag_name: format!("v{CURRENT_VERSION}"),
+            update_available: false,
+            release_notes: String::new(),
+            html_url: loc,
+            download_url: None,
+            sha256_url: None,
+            size_bytes: None,
+        });
+    };
+
+    let latest_ver = tag.trim_start_matches(['v', 'V']).to_string();
+    let dl_url = format!(
+        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/Auralis.exe"
+    );
+    let sha_url = format!(
+        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/Auralis.exe.sha256"
+    );
+
+    let newer = is_newer_version(CURRENT_VERSION, &latest_ver);
+    let mut size_bytes = None;
+    let mut exe_exists = true;
+
+    if newer {
+        if let Ok(client) = build_http_client(12) {
+            if let Ok(head) = client.head(&dl_url).send().await {
+                exe_exists = head.status().is_success();
+                size_bytes = head.content_length();
+            }
+        }
+    }
+
+    Ok(UpdateCheckResult {
+        current_version: CURRENT_VERSION.to_string(),
+        latest_version: latest_ver,
+        tag_name: tag.clone(),
+        update_available: newer && exe_exists,
+        release_notes: format!(
+            "Nova versão {tag} disponível no GitHub Releases.\n\n(Verificado via modo direto sem cota de API; integridade SHA-256 será validada automaticamente no download.)"
+        ),
+        html_url: loc,
+        download_url: if exe_exists { Some(dl_url) } else { None },
+        sha256_url: if exe_exists { Some(sha_url) } else { None },
+        size_bytes,
+    })
+}
+
+pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = url.find(marker)?;
+    let tail = &url[idx + marker.len()..];
+    let tag = tail.split(['?', '#', '/']).next()?.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+/// Consulta a última release no GitHub (API REST com fallback automático via web redirect
+/// para nunca falhar com HTTP 403 rate-limit em IPs compartilhados / CGNAT).
 pub async fn check_latest_release() -> Result<UpdateCheckResult, String> {
     let url = format!(
         "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
     );
     let client = build_http_client(12)?;
-    let resp = client
+    let resp = match client
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("Sem conexão com o GitHub: {e}"))?;
+    {
+        Ok(r) => r,
+        Err(_) => return check_latest_via_web_redirect().await,
+    };
 
-    if resp.status().as_u16() == 404 {
+    let status = resp.status().as_u16();
+    if status == 403 || status == 429 {
+        return check_latest_via_web_redirect().await;
+    }
+
+    if status == 404 {
         return Ok(UpdateCheckResult {
             current_version: CURRENT_VERSION.to_string(),
             latest_version: CURRENT_VERSION.to_string(),
@@ -141,7 +251,7 @@ pub async fn check_latest_release() -> Result<UpdateCheckResult, String> {
     }
 
     if !resp.status().is_success() {
-        return Err(format!("GitHub respondeu HTTP {}", resp.status()));
+        return check_latest_via_web_redirect().await;
     }
 
     let release: GithubRelease = resp
@@ -372,5 +482,20 @@ mod tests {
             Some(digest)
         );
         assert_eq!(parse_sha256_text("invalido"), None);
+    }
+
+    #[test]
+    fn extracts_tag_from_web_redirect_url() {
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/ArthurA32/auralis/releases/tag/v1.1.1"
+            )
+            .as_deref(),
+            Some("v1.1.1")
+        );
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/ArthurA32/auralis/releases"),
+            None
+        );
     }
 }

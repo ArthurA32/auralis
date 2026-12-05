@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.0-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.0" />
+    <img src="https://img.shields.io/badge/Release-v1.1.1-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.1" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64" />
@@ -62,9 +62,9 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo
 
 Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
-👉 **[Baixar Auralis v1.1.0 Oficial (Instalador + Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.1.1 Oficial (Instalador + Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
 
-- **Instalador Windows (`Auralis_Setup_v1.1.0_x64.exe` — Recomendado):**
+- **Instalador Windows (`Auralis_Setup_v1.1.1_x64.exe` — Recomendado):**
   - Instala em `%LOCALAPPDATA%\Auralis` (sem pedir permissão de Administrador / UAC);
   - Opção pronta para **iniciar automaticamente com o Windows minimizado na bandeja**;
   - Cria atalhos no Menu Iniciar e Área de Trabalho com desinstalador limpo.
@@ -182,7 +182,7 @@ Encontrou algum problema ou quer sugerir suporte a outro modelo de caixa?
 
 - **Criador & Idealizador:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))**
 - **Engenharia & Automação:** **Antigravity**
-- **Versão Vigente:** **v1.1.0 Oficial** (Instalador Windows x64 + Portátil)
+- **Versão Vigente:** **v1.1.1 Oficial** (Instalador Windows x64 + Portátil)
 - **Distribuição:** **100% Gratuito** para a comunidade.
 
 > **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL.
