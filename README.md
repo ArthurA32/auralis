@@ -1,62 +1,179 @@
-# Auralis — Controle Acústico Bluetooth Nativo para Windows
+<p align="center">
+  <img src="crates/jbl-desktop/icons/icon.png" alt="Auralis Logo" width="112" />
+</p>
 
-**Auralis** é um aplicativo desktop nativo para Windows desenvolvido em **Rust + Tauri v2 + WinRT Bluetooth LE**, criado para controlar caixas de som portáteis compatíveis com protocolo Harman/Vimicro (`0x0057` / `0xAA`) direto do PC — sem depender de celular, emulador ou navegador pesado.
+<h1 align="center">Auralis — Controle Acústico Bluetooth Nativo para Windows</h1>
 
----
+<p align="center">
+  <a href="https://github.com/ArthurA32/auralis/releases/latest">
+    <img src="https://img.shields.io/badge/Release-v1.0.0-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.0.0" />
+  </a>
+  <a href="https://github.com/ArthurA32/auralis/releases/latest">
+    <img src="https://img.shields.io/badge/Windows-x64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64" />
+  </a>
+  <img src="https://img.shields.io/badge/Rust_+_Tauri_v2-~9.6_MB-1F2228?style=for-the-badge&logo=rust&logoColor=D4AF7A" alt="Rust + Tauri v2" />
+  <a href="https://github.com/ArthurA32">
+    <img src="https://img.shields.io/badge/Criador-ArthurA32-1F2937?style=for-the-badge&logo=github" alt="Criador ArthurA32" />
+  </a>
+  <img src="https://img.shields.io/badge/Distribui%C3%A7%C3%A3o-Gratuita-5EC28A?style=for-the-badge" alt="Distribuição Gratuita" />
+</p>
 
-## Principais Recursos
+<p align="center">
+  <strong>Auralis</strong> é um aplicativo nativo ultraleve para <strong>Windows</strong>, escrito do zero em <strong>Rust + WinRT Bluetooth LE</strong>, criado para controlar caixas de som portáteis compatíveis com protocolo Harman/JBL (<strong>PartyBoost, Auracast, Equalizador real, Bateria exata e Sons de aviso</strong>) direto do computador — sem depender do celular.
+</p>
 
-- **100% Bluetooth Real (Zero mocks / Zero celular):** comunica diretamente via WinRT `BluetoothLEAdvertisementWatcher` + GATT nativo do Windows.
-- **Multi-Caixas Real (PartyBoost & Auracast):** ativa e desativa enlaces de grupo diretamente do computador com isolamento rigoroso por modelo:
-  - **Boombox 3 (`0x206D`):** somente PartyBoost (corrige o bug oficial que listava Auracast incorretamente).
-  - **Xtreme 4 (`0x20DC`):** Dual Protocol (PartyBoost e Auracast).
-  - **Flip 7 (`0x2107`):** somente Auracast, com **deduplicação automática de MAC BLE rotativo** via `(PID, CRC-16/IBM)`.
-- **Equalizador Nativo Multi-Motor com Curva SVG em Tempo Real:**
-  - **3 bandas** (`-2` a `+2 dB`) para Boombox 3 (`0x6C` / `0x6E`).
-  - **5 bandas + Presets Q29 Biquad** (`-6` a `+6 dB`) para Xtreme 4 (`0x97` / `0x98` / `0x99`).
-  - **7 bandas paramétrico float32 BE** (`-6` a `+6 dB`) para Flip 7 (`0x97` / `0x98` / `0x99`).
-- **Telemetria Real & Controles:** bateria exata, status de carregamento, versão de firmware, controle de sons de aviso e status A2DP do Windows.
-- **Auto-Updater Nativo via GitHub Releases:** verifica novas versões automaticamente em `ArthurA32/auralis`, baixa `Auralis.exe` com barra de progresso e validação **SHA-256**, e substitui o binário atomicamente sem janelas de prompt CMD.
-- **Ultraleve:** executável portátil único (~10 MB) construído em Rust puro + WebView2 nativo do Windows.
-
----
-
-## Como Publicar uma Nova Versão (Auto-Update na Nuvem)
-
-Sempre que você modificar o código e quiser enviar uma atualização automática para o **Auralis**:
-
-```powershell
-# Faz commit das suas alterações primeiro:
-git add .
-git commit -m "feat: minha melhoria"
-
-# Sobe a versão (odômetro automático), testa, compila e publica a Release + SHA-256 no GitHub:
-.\scripts\release_tag.ps1
-```
-
-Também há workflows prontos em [`docs/github-workflows/`](docs/github-workflows/) (`release.yml` e `ci.yml`) caso queira ativar o build automático na nuvem (GitHub Actions) movendo-os para `.github/workflows/`. Na próxima abertura (ou ao clicar no botão de versão no topo), o **Auralis** detecta a nova Release e atualiza com 1 clique.
+<p align="center">
+  <img src="docs/screenshots/01_minhas_caixas.png" alt="Auralis - Tela Principal Minhas Caixas" width="100%" />
+</p>
 
 ---
 
-## Estrutura do Workspace
+## 🎯 Por que o Auralis foi criado?
+
+O **Auralis** nasceu de uma frustração real que todo usuário de caixas de som JBL no PC conhece:
+
+> *"Mesmo sendo uma das maiores empresas de áudio do mundo, a JBL nunca disponibilizou o **JBL Portable** nem o **JBL One** para Windows. Quando uso minhas caixas ligadas no computador, eu era obrigado a pegar o celular toda hora — só para ligar o PartyBoost ou Auracast entre a Boombox 3, a Xtreme 4 e a Flip 7, conferir a bateria exata ou ajustar o equalizador. Como a fabricante nunca fez um aplicativo decente para PC, decidi desenvolver o **Auralis** do zero para resolver isso de vez."*
+
+O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo Bluetooth real direto com o silício das caixas, ter um visual sofisticado de equipamento Hi-Fi e funcionar 100% independente de smartphone, emulador ou servidor intermediário.**
+
+- **Zero simulação / Zero fachada:** cada botão envia pacotes Bluetooth LE GATT reais (`0x0057` + protocolo binário `0xAA`) direto pelo adaptador Bluetooth do Windows.
+- **Zero Electron pesado:** binário portátil único de apenas **~9,6 MB** em Rust nativo + WebView2 do próprio sistema.
+- **Zero dependência do celular:** não usa ADB, espelhamento de tela, scrcpy nem ponte via smartphone.
+
+---
+
+## 📸 Demonstração Visual
+
+| **Minhas Caixas & Descoberta BLE em Tempo Real** | **Multi-Caixas — Radar PartyBoost Ativo** |
+| :---: | :---: |
+| ![Minhas Caixas](docs/screenshots/01_minhas_caixas.png) | ![Multi-Caixas PartyBoost](docs/screenshots/02_multicaixas_partyboost.png) |
+
+| **Multi-Caixas — Radar Auracast (Isolamento de Modelo)** | **Controle & Equalizador com Curva SVG em Tempo Real** |
+| :---: | :---: |
+| ![Multi-Caixas Auracast](docs/screenshots/03_multicaixas_auracast.png) | ![Controle e Equalizador](docs/screenshots/04_controle_equalizador.png) |
+
+| **Auto-Updater Nativo via GitHub Releases (com SHA-256)** |
+| :---: |
+| ![Auto-Updater GitHub](docs/screenshots/05_auto_updater.png) |
+
+---
+
+## 📥 Download & Uso Instantâneo
+
+Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
+
+👉 **[Baixar Auralis.exe (v1.0.0 — Windows x64 Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
+
+- **Executável Portátil Único (`Auralis.exe`, ~9,6 MB):** não precisa instalar nada nem descompactar dezenas de DLLs. Basta baixar e abrir (pode deixar direto na Área de Trabalho ou fixar na Barra de Tarefas).
+- **Sem janelas pretas de CMD:** tanto a abertura quanto as atualizações automáticas são 100% nativas e silenciosas.
+- **Requisitos:** Windows 10/11 (x64) com adaptador Bluetooth 4.0+ / 5.x (testado em Intel AX210).
+
+---
+
+## ⚡ Primeiro Uso: Guia Rápido
+
+1. **Abra o `Auralis.exe`:** o scanner Bluetooth LE (`0x0057`) inicia automaticamente em segundo plano.
+2. **Ligue suas caixas por perto:** elas aparecem automaticamente em **Minhas Caixas** — inclusive caixas que **nem estão pareadas no áudio do Windows** (como a Flip 7).
+3. **Clique em *Conectar Controle*:** uma sessão BLE GATT persistente é aberta sem derrubar o áudio A2DP que estiver tocando no PC, carregando bateria exata, firmware, sons de aviso e o equalizador nativo do modelo.
+4. **Use a aba *Multi-Caixas*:** alterne entre **PartyBoost** e **Auracast** no topo para ligar/desligar grupos diretamente do computador.
+
+---
+
+## 🔊 Compatibilidade Validada em Hardware Real
+
+Todo o protocolo wire-level do **Auralis** foi validado empiricamente em bancada com caixas físicas reais no Windows:
+
+| Modelo | PID | Protocolos Suportados | Motor de Equalizador Nativo | Correções & Comportamento Validado |
+| :--- | :---: | :---: | :---: | :--- |
+| **JBL Boombox 3** | `0x206D` | **Somente PartyBoost** | 3 bandas (`-2` a `+2 dB`, `0x6C`/`0x6E`) | **Bug oficial corrigido:** o JSON original da Harman marcava erroneamente Auracast neste modelo; o Auralis bloqueia Auracast no núcleo e na UI. Sessão BLE persistente permite ligar e desligar PartyBoost sem derrubar A2DP. |
+| **JBL Xtreme 4** | `0x20DC` | **PartyBoost + Auracast** | 5 bandas (`-6` a `+6 dB`, `0x97`/`0x99`) + Presets Q29 Biquad | Suporte completo aos dois protocolos com exclusão mútua respeitada pelo firmware. Exibe aviso transparente (*Bloqueada em Grupo*) quando o firmware trava o canal BLE em grupo ativo. |
+| **JBL Flip 7** | `0x2107` | **Somente Auracast** | 7 bandas paramétrico float32 BE (`-6` a `+6 dB`, `0x97`/`0x99`) | **Deduplicação de MAC BLE rotativo:** a Flip 7 gira seu MAC BLE aleatório ao reiniciar ou entrar em modo pareamento; o Auralis identifica a caixa por `(PID, CRC-16/IBM)` e evita cards duplicados. |
+
+> Outras caixas compatíveis com protocolo Harman `0x0057` / `0xAA` (Charge 5/6, Flip 6, Pulse 5, Go 4, Clip 5) também são detectadas pelo scanner BLE e têm leitura de telemetria básica suportada.
+
+---
+
+## 🌟 Funcionalidades & Engenharia de Destaque
+
+### 1. 🔄 Auto-Updater Nativo via GitHub Releases (com SHA-256)
+- **Verificação silenciosa** 3 segundos após abrir o app (ou sob demanda clicando na versão no topo) consultando a API pública do GitHub (`/repos/ArthurA32/auralis/releases/latest`).
+- **Streaming com barra de progresso em tempo real** (MB transferidos + porcentagem).
+- **Verificação criptográfica SHA-256** contra `Auralis.exe.sha256` antes de tocar no executável.
+- **Auto-substituição atômica em NTFS** (`Auralis.exe` → `.old`, `.new` → `Auralis.exe`) com fechamento limpo do Bluetooth e reinício automático em ~2 segundos — **sem instalador pesado e sem janela preta de CMD**.
+
+### 2. 🎛️ Equalizador Multi-Motor com Curva de Resposta SVG
+- **Mesa vertical estilo estúdio** com curva Bezier SVG desenhada em tempo real conforme você ajusta cada faixa.
+- Envia comandos nativos exatos para cada geração de DSP:
+  - **Simple 3-Band** (`AA 6E`) para Boombox 3;
+  - **Advanced 5-Band + Coeficientes IIR Biquad Q29** (`AA 97`) para Xtreme 4;
+  - **Advanced 7-Band Parametric Float32 Big-Endian** (`AA 97` / `AA 99`) para Flip 7.
+- Preserva o comportamento original do hardware (sem hacks que conflitam com o DSP da caixa).
+
+### 3. 📡 Sessão BLE Persistente + Mini-Barra Inferior
+- Ao manter o canal BLE GATT aberto na caixa principal, você consegue ativar **e desativar** PartyBoost/Auracast pelo PC sem perder o controle quando a caixa altera seu anúncio BLE para `ADV_NONCONN_IND`.
+- Para caixas secundárias adicionadas em **Multi-Caixas**, o app replica a sequência exata: abre BLE temporário → envia `AA 6A 01 <modo>` → `AA 17 00` → fecha BLE imediatamente para liberar o rádio para sincronizar o áudio.
+- **Mini-barra fixa no rodapé** mantém a caixa ativa sempre acessível com bateria, status e atalhos de 1 clique.
+
+### 4. 🧹 Gestão Inteligente de Dispositivos
+- Botão de **excluir** em todos os cards (online e offline) com ocultação de sessão + botão **Restaurar ocultas** para evitar que caixas próximas fiquem reaparecendo contra a sua vontade.
+- Deduplicação automática via `CRC-16/IBM` do endereço Classic, impedindo duplicatas quando modelos mais novos rotacionam MAC BLE aleatório (RPA).
+
+---
+
+## 🛠️ Arquitetura Técnica
 
 ```text
-crates/
-├── jbl-core/      # Engine Bluetooth WinRT BLE/GATT, parser 0x0057, protocolo 0xAA, CRC-16 e 3 motores de EQ
-├── jbl-cli/       # Ferramenta de linha de comando para diagnóstico e validação em hardware real
-└── jbl-desktop/   # Aplicativo gráfico Auralis (Tauri v2 + Auto-Updater GitHub + UI Hi-Fi)
+auralis/
+├── crates/
+│   ├── jbl-core/      # Engine pura em Rust: WinRT BLE/GATT, parser 0x0057, framing 0xAA, CRC-16 e 3 motores de EQ
+│   ├── jbl-cli/       # CLI de diagnóstico e validação empírica em hardware real
+│   └── jbl-desktop/   # Aplicativo Auralis (Tauri v2, Auto-Updater GitHub SHA-256 e interface Hi-Fi)
+├── docs/
+│   ├── screenshots/   # Capturas HD oficiais da interface
+│   └── github-workflows/ # Templates CI/CD GitHub Actions (Windows x64)
+└── scripts/
+    └── release_tag.ps1   # Automação de bump de versão, testes, build, SHA-256 e Release
 ```
 
-## Compilar Localmente
+- **Backend & Bluetooth:** Rust (`windows` crate 0.58 WinRT BLE/GATT direto, `tokio`, `reqwest` + `rustls`, `sha2`)
+- **Shell Nativo:** Tauri v2 + WebView2 do Windows (memória típica ~35–45 MB, executável único ~9,6 MB)
+- **Interface:** HTML5 / CSS3 / Vanilla JS sem frameworks pesados, paleta autoral **Grafite Fosco & Champanhe Metálico** e ilustrações vetoriais SVG próprias
+
+---
+
+## 🧪 Compilar & Publicar Localmente
 
 Requisitos: Windows 10/11 (x64), Rust stable (`x86_64-pc-windows-msvc`) e MSVC Build Tools.
 
 ```powershell
+# Rodar toda a suíte de testes unitários (CRC-16, parser BLE, 0xAA, EQ 7-bandas, deduplicação e SemVer/SHA-256)
 cargo test --workspace
+
+# Compilar o executável portátil otimizado
 cargo build --release -p jbl-desktop
-# Executável gerado em: target\release\auralis.exe
+# Binário gerado em: target\release\auralis.exe
+```
+
+Para lançar uma nova versão com atualização automática (odômetro de versão + build + SHA-256 + GitHub Release):
+
+```powershell
+.\scripts\release_tag.ps1
 ```
 
 ---
 
-> **Aviso:** *Auralis* é um projeto independente de código aberto criado por Arthur (`ArthurA32`) e não possui afiliação, patrocínio ou endosso da Harman International ou JBL. Todas as ilustrações e ícones deste repositório são originais.
+## 🤝 Feedback e Suporte
+
+Encontrou algum problema ou quer sugerir suporte a outro modelo de caixa?
+- Abra uma [Issue no GitHub](https://github.com/ArthurA32/auralis/issues).
+
+---
+
+## 👨‍💻 Sobre o Criador & Filosofia do Projeto
+
+- **Criador & Idealizador:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))**
+- **Engenharia & Automação:** **Antigravity**
+- **Versão Vigente:** **v1.0.0 Oficial** (Windows x64 Portátil)
+- **Distribuição:** **100% Gratuito** para a comunidade.
+
+> **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL. Todos os ícones, marca visual e ilustrações vetoriais presentes neste repositório são 100% autorais.

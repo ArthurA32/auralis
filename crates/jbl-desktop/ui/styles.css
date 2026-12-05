@@ -189,7 +189,13 @@ body {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.topbar-right button {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .radio-chip {
@@ -203,6 +209,8 @@ body {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--border);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dot {
