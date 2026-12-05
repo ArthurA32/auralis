@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Auralis Alerta</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      padding: 10px 14px 16px 14px;
+    }
+
+    .toast-shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 15px;
+      background: linear-gradient(148deg, #1B1D23 0%, #111317 100%);
+      border: 1px solid rgba(212, 175, 122, 0.50);
+      box-shadow:
+        0 8px 14px rgba(0, 0, 0, 0.52),
+        0 2px 5px rgba(0, 0, 0, 0.35),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 9px;
+      padding: 11px 14px 13px;
+      color: #F3F2EE;
+      cursor: pointer;
+      overflow: hidden;
+      animation: slideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .toast-shell:hover {
+      border-color: rgba(235, 209, 167, 0.72);
+    }
+
+    .toast-shell:hover .toast-timer-bar {
+      animation-play-state: paused;
+    }
+
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateX(22px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+
+    .toast-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .toast-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.55px;
+      text-transform: uppercase;
+      color: #EBD1A7;
+    }
+
+    .toast-close {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.04);
+      color: #9A9892;
+      font-size: 12px;
+      line-height: 1;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      flex-shrink: 0;
+    }
+
+    .toast-close:hover {
+      background: rgba(224, 108, 108, 0.22);
+      border-color: rgba(224, 108, 108, 0.48);
+      color: #F4A3A3;
+    }
+
+    .toast-body {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 2px;
+    }
+
+    .batt-badge {
+      min-width: 56px;
+      height: 48px;
+      border-radius: 12px;
+      background: rgba(224, 108, 108, 0.14);
+      border: 1px solid rgba(224, 108, 108, 0.45);
+      color: #F48B8B;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .batt-badge.warn {
+      background: rgba(212, 175, 122, 0.14);
+      border-color: rgba(212, 175, 122, 0.48);
+      color: #EBD1A7;
+    }
+
+    .batt-pct {
+      font-size: 15px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+
+    .toast-copy {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .toast-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: #F6F5F1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.25;
+    }
+
+    .toast-msg {
+      font-size: 12px;
+      color: #ADABA4;
+      margin-top: 3px;
+      line-height: 1.32;
+    }
+
+    .toast-timer-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .toast-timer-bar {
+      height: 100%;
+      width: 100%;
+      background: linear-gradient(90deg, #B58C54 0%, #EBD1A7 100%);
+      transform-origin: left center;
+      animation: shrinkBar 7.5s linear forwards;
+    }
+
+    .toast-shell.critical .toast-timer-bar {
+      background: linear-gradient(90deg, #C75353 0%, #F48B8B 100%);
+    }
+
+    @keyframes shrinkBar {
+      from { transform: scaleX(1); }
+      to { transform: scaleX(0); }
+    }
+  </style>
+</head>
+<body>
+  <div class="toast-shell" id="toastCard" title="Clique para abrir o Auralis">
+    <div class="toast-top">
+      <div class="toast-brand">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+          <rect x="2" y="9" width="2.5" height="6" rx="1.2" fill="#D4AF7A" />
+          <rect x="6.5" y="6" width="2.5" height="12" rx="1.2" fill="#EBD1A7" />
+          <rect x="11" y="3" width="2.5" height="18" rx="1.2" fill="#F1DCBA" />
+          <rect x="15.5" y="6" width="2.5" height="12" rx="1.2" fill="#EBD1A7" />
+          <rect x="20" y="9" width="2.5" height="6" rx="1.2" fill="#D4AF7A" />
+        </svg>
+        <span id="toastHeader">Auralis • Bateria baixa</span>
+      </div>
+      <button class="toast-close" id="closeBtn" title="Fechar aviso" aria-label="Fechar">✕</button>
+    </div>
+
+    <div class="toast-body">
+      <div class="batt-badge" id="battBadge">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="7" width="17" height="10" rx="2.5" />
+          <line x1="22" y1="10.5" x2="22" y2="13.5" />
+          <rect x="5" y="10" width="4" height="4" rx="0.8" fill="currentColor" stroke="none" />
+        </svg>
+        <span class="batt-pct" id="battPct">20%</span>
+      </div>
+      <div class="toast-copy">
+        <div class="toast-title" id="devName">Periférico Bluetooth</div>
+        <div class="toast-msg" id="devMsg">Está em 20% — recomendo colocar para carregar.</div>
+      </div>
+    </div>
+
+    <div class="toast-timer-track">
+      <div class="toast-timer-bar" id="timerBar"></div>
+    </div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const name = params.get("name") || "Periférico Bluetooth";
+    const pct = Number(params.get("pct") || "20");
+    const isTest = params.get("test") === "1";
+
+    document.getElementById("toastHeader").textContent = isTest
+      ? "Auralis • Teste de alerta"
+      : "Auralis • Bateria baixa";
+    document.getElementById("battPct").textContent = `${pct}%`;
+    document.getElementById("devName").textContent = name;
+    document.getElementById("devMsg").textContent =
+      `Está em ${pct}% — recomendo colocar para carregar.`;
+
+    if (pct > 15) {
+      document.getElementById("battBadge").classList.add("warn");
+    } else {
+      document.getElementById("toastCard").classList.add("critical");
+    }
+
+    const invoke = window.__TAURI__?.core?.invoke;
+    let dismissed = false;
+
+    function dismiss() {
+      if (dismissed) return;
+      dismissed = true;
+      if (invoke) invoke("dismiss_toast").catch(() => {});
+    }
+
+    document.getElementById("closeBtn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      dismiss();
+    });
+
+    document.getElementById("toastCard").addEventListener("click", () => {
+      if (dismissed) return;
+      dismissed = true;
+      if (invoke) invoke("open_from_toast").catch(() => {});
+    });
+
+    // Encerra exatamente quando a barra de 7.5s termina (pausa automaticamente no :hover)
+    document.getElementById("timerBar").addEventListener("animationend", dismiss);
+  </script>
+</body>
+</html>

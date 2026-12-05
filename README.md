@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.2-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.2" />
+    <img src="https://img.shields.io/badge/Release-v1.1.3-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.3" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64" />
@@ -62,7 +62,7 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo
 
 Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
-👉 **[Baixar Auralis v1.1.2 Oficial (Instalador + Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.1.3 Oficial (Instalador + Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
 
 - **Instalador Windows (`Auralis_Setup_x64.exe` — ~5,7 MB — Recomendado):**
   - Instala em `%LOCALAPPDATA%\Auralis` (sem pedir permissão de Administrador / UAC);
@@ -122,10 +122,10 @@ Todo o protocolo wire-level do **Auralis** foi validado empiricamente em bancada
 - Botão de **excluir** em todos os cards (online e offline) com ocultação de sessão + botão **Restaurar ocultas** para evitar que caixas próximas fiquem reaparecendo contra a sua vontade.
 - Deduplicação automática via `CRC-16/IBM` do endereço Classic, impedindo duplicatas quando modelos mais novos rotacionam MAC BLE aleatório (RPA).
 
-### 5. 🔔 Monitor de Bateria em Segundo Plano (Bandeja + Notificação Nativa Windows)
+### 5. 🔔 Monitor de Bateria em Segundo Plano (Bandeja + Popup Flutuante Próprio)
 - **Economia extrema de RAM (~6–10 MB):** ao fechar a janela ou iniciar com o Windows (`--minimized`), o processo WebView2 é totalmente encerrado, mantendo apenas o núcleo leve em Rust na bandeja do sistema (perto do relógio).
 - **Monitoramento universal:** acompanha não apenas as suas caixas JBL via BLE `0x0057`, mas também **fones de ouvido e outros periféricos Bluetooth** conectados ao Windows (via `DEVPKEY_Bluetooth_Battery` nativo Win32 CfgMgr32 — zero PowerShell, < 2 ms).
-- **Notificação Toast nativa no canto inferior direito:** quando qualquer caixa ou fone atingir o limite configurado (padrão **20%**, ajustável entre 10% e 30%), o Windows dispara um alerta nativo com som avisando o **nome exato do dispositivo** e a **porcentagem** recomendando colocar para carregar (com histerese anti-spam).
+- **Notificação popup própria no canto inferior direito:** quando qualquer caixa ou fone atingir o limite configurado (padrão **20%**, ajustável entre 10% e 30%), o próprio Auralis abre uma notificação flutuante discreta com som no canto inferior direito (estilo notificação do Windows, sem depender da Central de Ações nem do Assistente de Foco), avisando o **nome exato do dispositivo** e a **porcentagem** recomendando carregar — pausando ao passar o mouse e liberando 100% da RAM ao fechar.
 
 ---
 
@@ -146,7 +146,7 @@ auralis/
 
 - **Backend & Bluetooth:** Rust (`windows` crate 0.58 WinRT BLE/GATT direto, `tokio`, `reqwest` + `rustls`, `sha2`)
 - **Shell Nativo:** Tauri v2 + WebView2 do Windows (memória típica ~35–45 MB, executável único ~9,6 MB)
-- **Interface:** HTML5 / CSS3 / Vanilla JS sem frameworks pesados, paleta autoral **Grafite Fosco & Champanhe Metálico** e ilustrações vetoriais SVG próprias
+- **Interface:** HTML5 / CSS3 / Vanilla JS sem frameworks pesados, paleta autoral **Grafite Fosco & Champanhe Metálico** e fotos 3D reais das caixas por cor/modelo
 
 ---
 
@@ -182,7 +182,7 @@ Encontrou algum problema ou quer sugerir suporte a outro modelo de caixa?
 
 - **Criador & Idealizador:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))**
 - **Engenharia & Automação:** **Antigravity**
-- **Versão Vigente:** **v1.1.2 Oficial (Build #4)** (Instalador Windows x64 + Portátil)
+- **Versão Vigente:** **v1.1.3 Oficial (Build #5)** (Instalador Windows x64 + Portátil)
 - **Distribuição:** **100% Gratuito** para a comunidade.
 
 > **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL.

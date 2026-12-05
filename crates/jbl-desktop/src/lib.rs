@@ -12,7 +12,7 @@ use jbl_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -149,7 +149,7 @@ pub struct AppState {
     saved_path: PathBuf,
     settings: StdMutex<AppSettings>,
     settings_path: PathBuf,
-    toast_icon_path: PathBuf,
+    toast_seq: AtomicU64,
     other_peripherals: StdMutex<Vec<BtPeripheralBattery>>,
     /// Mapa dispositivo -> ultimo % alertado (histerese anti-spam para notificacoes de bateria baixa).
     alerted_batteries: StdMutex<HashMap<String, u8>>,
@@ -301,7 +301,6 @@ impl AppState {
         let _ = std::fs::create_dir_all(&dir);
         let saved_path = dir.join("saved_devices.json");
         let settings_path = dir.join("settings.json");
-        let toast_icon_path = notifier::ensure_toast_registration(&dir);
 
         let mut settings = std::fs::read_to_string(&settings_path)
             .ok()
@@ -342,7 +341,7 @@ impl AppState {
             saved_path,
             settings: StdMutex::new(settings),
             settings_path,
-            toast_icon_path,
+            toast_seq: AtomicU64::new(0),
             other_peripherals: StdMutex::new(Vec::new()),
             alerted_batteries: StdMutex::new(HashMap::new()),
             dismissed: StdMutex::new(HashSet::new()),
@@ -1617,14 +1616,20 @@ fn update_app_settings(
     Ok(settings)
 }
 
-#[tauri::command]
-fn test_battery_notification(state: State<'_, AppState>) -> Result<(), String> {
-    let threshold = state
-        .settings
-        .lock()
-        .map(|s| s.battery_alert_threshold)
-        .unwrap_or(20);
-    let sample_name = state
+fn url_encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn pick_sample_device_name(state: &AppState) -> String {
+    state
         .other_peripherals
         .lock()
         .ok()
@@ -1636,12 +1641,136 @@ fn test_battery_notification(state: State<'_, AppState>) -> Result<(), String> {
                 .ok()
                 .and_then(|v| v.first().map(|s| s.name.clone()))
         })
-        .unwrap_or_else(|| "JBL Boombox 3".to_string());
-    notifier::show_battery_toast(&state.toast_icon_path, &sample_name, threshold, true)?;
+        .unwrap_or_else(|| "JBL Boombox 3".to_string())
+}
+
+/// Exibe o popup flutuante próprio do Auralis no canto inferior direito (estilo notificação Windows),
+/// acima da barra de tarefas, sem roubar foco e com som discreto (`MessageBeep`).
+/// Destrói seu WebView2 automaticamente após fechar para devolver a RAM ao modo bandeja (~6 MB).
+async fn show_app_toast(
+    app: &AppHandle,
+    device_name: &str,
+    percent: u8,
+    is_test: bool,
+) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let seq = st.toast_seq.fetch_add(1, Ordering::SeqCst) + 1;
+
+    if let Some(old) = app.get_webview_window("toast") {
+        let _ = old.destroy();
+        for _ in 0..25 {
+            if app.get_webview_window("toast").is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    const TOAST_W: f64 = 396.0;
+    const TOAST_H: f64 = 132.0;
+    const MARGIN_R: f64 = 6.0;
+    const MARGIN_B: f64 = 4.0;
+
+    let pos_calc = app.primary_monitor().ok().flatten().map(|mon| {
+        let wa = mon.work_area();
+        let scale = mon.scale_factor().max(1.0);
+        let w_phys = (TOAST_W * scale).round() as i32;
+        let h_phys = (TOAST_H * scale).round() as i32;
+        let mr_phys = (MARGIN_R * scale).round() as i32;
+        let mb_phys = (MARGIN_B * scale).round() as i32;
+        let x_phys = wa.position.x + wa.size.width as i32 - w_phys - mr_phys;
+        let y_phys = wa.position.y + wa.size.height as i32 - h_phys - mb_phys;
+        (x_phys, y_phys, (x_phys as f64) / scale, (y_phys as f64) / scale)
+    });
+
+    let url = format!(
+        "toast.html?name={}&pct={percent}&test={}",
+        url_encode_query(device_name),
+        if is_test { 1 } else { 0 }
+    );
+
+    let mut builder = WebviewWindowBuilder::new(app, "toast", WebviewUrl::App(url.into()))
+        .title("Auralis Alerta")
+        .inner_size(TOAST_W, TOAST_H)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .resizable(false)
+        .visible(true);
+
+    if let Some((_, _, x_log, y_log)) = pos_calc {
+        builder = builder.position(x_log, y_log);
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("Falha ao criar popup de notificação do Auralis: {e}"))?;
+
+    if let Some((x_phys, y_phys, _, _)) = pos_calc {
+        let _ = win.set_position(tauri::PhysicalPosition::new(x_phys, y_phys));
+    }
+
+    notifier::play_alert_chime();
+
+    // Failsafe em Rust: garante limpeza de memória mesmo se o hover ficar preso ou o JS não fechar
+    let app_close = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let st2 = app_close.state::<AppState>();
+        if st2.toast_seq.load(Ordering::SeqCst) == seq {
+            if let Some(w) = app_close.get_webview_window("toast") {
+                let _ = w.destroy();
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn dismiss_toast(app: AppHandle) -> Result<(), String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        if let Some(win) = app_clone.get_webview_window("toast") {
+            let _ = win.destroy();
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_from_toast(app: AppHandle) -> Result<(), String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        if let Some(win) = app_clone.get_webview_window("toast") {
+            let _ = win.destroy();
+        }
+        open_or_focus_main_window(&app_clone);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn test_battery_notification(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let threshold = state
+        .settings
+        .lock()
+        .map(|s| s.battery_alert_threshold)
+        .unwrap_or(20);
+    let sample_name = pick_sample_device_name(&state);
+    show_app_toast(&app, &sample_name, threshold, true).await?;
     state.push_log(
         "INFO",
         "ALERTA",
-        format!("Notificação de teste disparada ({sample_name} em {threshold}%)"),
+        format!("Popup de teste exibido no canto inferior direito ({sample_name} em {threshold}%)"),
     );
     Ok(())
 }
@@ -1697,7 +1826,8 @@ fn open_or_focus_main_window(app: &AppHandle) {
     }
 }
 
-fn evaluate_battery_alert(
+async fn evaluate_battery_alert(
+    app: &AppHandle,
     state: &AppState,
     key: &str,
     device_name: &str,
@@ -1738,16 +1868,14 @@ fn evaluate_battery_alert(
         };
 
         if should_fire {
-            if let Err(e) =
-                notifier::show_battery_toast(&state.toast_icon_path, device_name, percent, false)
-            {
-                warn!("Falha ao disparar Toast de bateria baixa: {e}");
-                state.push_log("ERR", "ALERTA", format!("Falha Toast: {e}"));
+            if let Err(e) = show_app_toast(app, device_name, percent, false).await {
+                warn!("Falha ao exibir popup de bateria baixa: {e}");
+                state.push_log("ERR", "ALERTA", format!("Falha popup: {e}"));
             } else {
                 state.push_log(
                     "INFO",
                     "ALERTA",
-                    format!("Notificação de bateria baixa enviada: {device_name} ({percent}%)"),
+                    format!("Popup de bateria baixa exibido: {device_name} ({percent}%)"),
                 );
             }
         }
@@ -1801,18 +1929,17 @@ pub fn run() {
                 .on_menu_event(|app_h, ev| match ev.id().as_ref() {
                     "open" => open_or_focus_main_window(app_h),
                     "test_alert" => {
-                        let st = app_h.state::<AppState>();
-                        let threshold = st
-                            .settings
-                            .lock()
-                            .map(|s| s.battery_alert_threshold)
-                            .unwrap_or(20);
-                        let _ = notifier::show_battery_toast(
-                            &st.toast_icon_path,
-                            "Periférico Bluetooth",
-                            threshold,
-                            true,
-                        );
+                        let app_t = app_h.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let st = app_t.state::<AppState>();
+                            let threshold = st
+                                .settings
+                                .lock()
+                                .map(|s| s.battery_alert_threshold)
+                                .unwrap_or(20);
+                            let sample_name = pick_sample_device_name(&st);
+                            let _ = show_app_toast(&app_t, &sample_name, threshold, true).await;
+                        });
                     }
                     "quit" => {
                         let st = app_h.state::<AppState>();
@@ -1969,13 +2096,15 @@ pub fn run() {
                                 &sp.ble_mac,
                             );
                             evaluate_battery_alert(
+                                &handle_bat,
                                 &st,
                                 &key,
                                 &disp_name,
                                 pct,
                                 charging,
                                 cfg.battery_alert_threshold,
-                            );
+                            )
+                            .await;
                         }
 
                         // B) Verifica outros periféricos Bluetooth do Windows (fones, headsets, etc.)
@@ -1993,13 +2122,15 @@ pub fn run() {
                                     .to_ascii_uppercase()
                             );
                             evaluate_battery_alert(
+                                &handle_bat,
                                 &st,
                                 &key,
                                 &p.name,
                                 p.percent,
                                 false,
                                 cfg.battery_alert_threshold,
-                            );
+                            )
+                            .await;
                         }
                     }
 
@@ -2060,6 +2191,8 @@ pub fn run() {
             get_app_settings,
             update_app_settings,
             test_battery_notification,
+            dismiss_toast,
+            open_from_toast,
             hide_to_tray,
         ])
         .build(tauri::generate_context!())
@@ -2134,5 +2267,14 @@ mod tests {
         assert_eq!(list[0].name, "JBL Flip 7 de Arthur.");
         assert_eq!(list[0].last_battery_percent, Some(100));
         assert_eq!(list[0].classic_mac_crc, Some(0x8F4A));
+    }
+
+    #[test]
+    fn url_encodes_utf8_device_names_cleanly() {
+        assert_eq!(
+            url_encode_query("Buds Core de Arthur"),
+            "Buds%20Core%20de%20Arthur"
+        );
+        assert_eq!(url_encode_query("Caixa #1 & João"), "Caixa%20%231%20%26%20Jo%C3%A3o");
     }
 }

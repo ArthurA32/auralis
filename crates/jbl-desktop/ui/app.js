@@ -29,8 +29,8 @@ const state = {
   eqDraft5: [0, 0, 0, 0, 0],
   eqDraft7: [0, 0, 0, 0, 0, 0, 0],
   eqActiveCategory: null,
-  appVersion: "1.1.2",
-  appBuild: 4,
+  appVersion: "1.1.3",
+  appBuild: 5,
   updateInfo: null,
   updateDownloading: false,
   updateReady: false,
@@ -1293,7 +1293,7 @@ document.getElementById("btnSaveSettings").addEventListener("click", async () =>
 document.getElementById("btnTestBatteryToast").addEventListener("click", async () => {
   try {
     await invoke("test_battery_notification");
-    showToast("Notificação enviada para o canto inferior direito do Windows!");
+    showToast("Popup do Auralis exibido no canto inferior direito!");
   } catch (e) {
     showToast(`Erro ao enviar notificação: ${e}`, true);
   }
