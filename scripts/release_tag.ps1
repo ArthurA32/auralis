@@ -2,7 +2,7 @@
 .SYNOPSIS
     Sistema de upgrade unificado no padrão exato do Arduino Turbo IDE:
     - Odômetro decimal de 3 casas + Build sequencial em version.json (sincronizado com Cargo.toml e tauri.conf.json)
-    - Compila Auralis.exe + Instalador NSIS (Auralis_Setup_x64.exe com /UPDATE /AUTO_RESTART) + SHA-256
+    - Compila o instalador oficial NSIS (Auralis_Setup_x64.exe com /UPDATE /AUTO_RESTART)
     - Faz commit, cria tag vX.Y.Z, envia ao GitHub e publica a Release automaticamente!
 
 .EXAMPLE
@@ -105,22 +105,15 @@ if ($CloudOnly) {
     exit 0
 }
 
-# 3) Gera dist/Auralis.exe + dist/Auralis_Setup_x64.exe + SHA-256
+# 3) Gera exclusivamente o instalador oficial dist/Auralis_Setup_x64.exe
 New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-Copy-Item "target\release\auralis.exe" "dist\Auralis.exe" -Force
 
 $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
 if (-not (Test-Path $makensis)) { throw "NSIS não encontrado em $makensis" }
 & $makensis "/DAPP_VERSION=$Version" "/DOUTPUT_FILE=..\dist\Auralis_Setup_x64.exe" "installer\auralis.nsi"
 if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar instalador NSIS!" }
 
-$setupSha = (Get-FileHash "dist\Auralis_Setup_x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-"$setupSha  Auralis_Setup_x64.exe" | Set-Content -Path "dist\Auralis_Setup_x64.exe.sha256" -NoNewline -Encoding ascii
-
-$exeSha = (Get-FileHash "dist\Auralis.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-"$exeSha  Auralis.exe" | Set-Content -Path "dist\Auralis.exe.sha256" -NoNewline -Encoding ascii
-
-# 4) Publica GitHub Release com instalador canônico Auralis_Setup_x64.exe + SHA-256
+# 4) Publica GitHub Release contendo apenas o instalador canônico Auralis_Setup_x64.exe
 $clLines = ($vData.x64.changelog | ForEach-Object { "- $_" }) -join "`n"
 $headers = @{
     Authorization = "Bearer $tok"
@@ -131,19 +124,16 @@ $headers = @{
 $relBody = @{
     tag_name   = $tag
     name       = "Auralis $tag (Build #$nextBuild)"
-    body       = "## Auralis $tag (Build #$nextBuild)`n`n$clLines`n`n### Integridade SHA-256`n- ``Auralis_Setup_x64.exe``: ``$setupSha```n- ``Auralis.exe``: ``$exeSha``"
+    body       = "## Auralis $tag (Build #$nextBuild)`n`n$clLines`n`n### Download oficial`n- ``Auralis_Setup_x64.exe`` — Instalador oficial Windows x64 (utilizado também pelo Auto-Updater ``/UPDATE /AUTO_RESTART``)"
     draft      = $false
     prerelease = $false
 } | ConvertTo-Json -Depth 4
 
-$rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/ArthurA32/auralis/releases" -Headers $headers -Body $relBody -ContentType "application/json; charset=utf-8"
+$rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/ArthurA32/auralis/releases" -Headers $headers -Body ([System.Text.Encoding]::UTF8.GetBytes($relBody)) -ContentType "application/json; charset=utf-8"
 $uploadBase = ($rel.upload_url -replace '\{\?name,label\}$', '')
 
-foreach ($asset in @("Auralis_Setup_x64.exe", "Auralis_Setup_x64.exe.sha256", "Auralis.exe", "Auralis.exe.sha256")) {
-    $filePath = Join-Path $root "dist\$asset"
-    $ctype = if ($asset.EndsWith(".exe")) { "application/octet-stream" } else { "text/plain" }
-    Invoke-RestMethod -Method Post -Uri "${uploadBase}?name=$asset" -Headers $headers -InFile $filePath -ContentType $ctype | Out-Null
-    Write-Host "Asset enviado: $asset" -ForegroundColor Green
-}
+$filePath = Join-Path $root "dist\Auralis_Setup_x64.exe"
+Invoke-RestMethod -Method Post -Uri "${uploadBase}?name=Auralis_Setup_x64.exe" -Headers $headers -InFile $filePath -ContentType "application/vnd.microsoft.portable-executable" | Out-Null
+Write-Host "Asset enviado: Auralis_Setup_x64.exe" -ForegroundColor Green
 
 Write-Host "`nRelease publicada: $($rel.html_url)" -ForegroundColor Yellow

@@ -62,13 +62,13 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo
 
 Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
-👉 **[Baixar Auralis v1.1.3 Oficial (Instalador + Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.1.3 Oficial (`Auralis_Setup_x64.exe`)](https://github.com/ArthurA32/auralis/releases/latest)**
 
-- **Instalador Windows (`Auralis_Setup_x64.exe` — ~5,7 MB — Recomendado):**
+- **Instalador Oficial Windows (`Auralis_Setup_x64.exe` — ~5,7 MB):**
   - Instala em `%LOCALAPPDATA%\Auralis` (sem pedir permissão de Administrador / UAC);
   - Opção pronta para **iniciar automaticamente com o Windows minimizado na bandeja**;
-  - Cria atalhos no Menu Iniciar e Área de Trabalho com desinstalador limpo.
-- **Executável Portátil (`Auralis.exe`):** versão standalone sem instalação, também utilizada pelo Auto-Updater em 1 clique.
+  - Cria atalhos no Menu Iniciar e Área de Trabalho com desinstalador limpo;
+  - Também é o único pacote baixado e aplicado automaticamente pelo **Auto-Updater** (`/UPDATE /AUTO_RESTART`).
 - **Consumo mínimo de RAM em segundo plano:** ao fechar a janela, o Auralis encerra o processo gráfico WebView2 por completo e mantém apenas o monitor nativo em Rust na bandeja (~6–10 MB de RAM).
 - **Requisitos:** Windows 10/11 (x64) com adaptador Bluetooth 4.0+ / 5.x (testado em Intel AX210).
 
@@ -182,7 +182,7 @@ Encontrou algum problema ou quer sugerir suporte a outro modelo de caixa?
 
 - **Criador & Idealizador:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))**
 - **Engenharia & Automação:** **Antigravity**
-- **Versão Vigente:** **v1.1.3 Oficial (Build #5)** (Instalador Windows x64 + Portátil)
+- **Versão Vigente:** **v1.1.3 Oficial (Build #5)** (`Auralis_Setup_x64.exe`)
 - **Distribuição:** **100% Gratuito** para a comunidade.
 
 > **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL.
