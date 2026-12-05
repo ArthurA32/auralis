@@ -1,0 +1,1600 @@
+//! Backend Tauri v2 do Auralis Audio Control para Windows (100% Bluetooth real via `jbl-core`).
+
+mod updater;
+
+use jbl_core::{
+    crc16_mac_u64, lookup_product, parse_mac_str, AaFrame, Advanced5BandEqState,
+    Advanced7BandEqState, BatteryReading, ContinuousBleScanner, DeviceRole, DiscoveredSpeaker,
+    EqEngine, JblSpeakerSession, LinkMode, SimpleEqState, SpeakerDevInfo,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tokio::sync::Mutex as TokioMutex;
+use tracing::{info, warn};
+
+const BLE_TTL: Duration = Duration::from_secs(120);
+const MAX_WIRE_LOGS: usize = 120;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedSpeaker {
+    pub ble_mac: String,
+    pub classic_mac: Option<String>,
+    #[serde(default)]
+    pub classic_mac_crc: Option<u16>,
+    pub pid: u16,
+    pub mid: u8,
+    pub name: String,
+    pub model_name: String,
+    pub slug: String,
+    pub color: String,
+    pub image_path: String,
+    pub supports_partyboost: bool,
+    pub supports_auracast: bool,
+    pub eq_engine: EqEngine,
+    pub last_battery_percent: Option<u8>,
+    pub last_charging: Option<bool>,
+    pub last_firmware: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeakerCardDto {
+    pub ble_mac: String,
+    pub ble_address_is_random: bool,
+    pub classic_mac: Option<String>,
+    pub classic_mac_crc: Option<u16>,
+    pub pid: u16,
+    pub mid: u8,
+    pub display_name: String,
+    pub model_name: String,
+    pub slug: String,
+    pub color: String,
+    pub image_path: String,
+    pub rssi_dbm: i16,
+    pub online: bool,
+    pub is_ble_connectable: bool,
+    pub is_a2dp_connected: bool,
+    pub is_gatt_session_open: bool,
+    pub role: DeviceRole,
+    pub auracast_active: bool,
+    pub supports_partyboost: bool,
+    pub supports_auracast: bool,
+    pub eq_engine: EqEngine,
+    pub battery_percent: Option<u8>,
+    pub battery_charging: Option<bool>,
+    pub battery_coarse_3bit: Option<u8>,
+    pub firmware: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeakerDetailDto {
+    pub ble_mac: String,
+    pub pid: u16,
+    pub model_name: String,
+    pub slug: String,
+    pub color: String,
+    pub image_path: String,
+    pub supports_partyboost: bool,
+    pub supports_auracast: bool,
+    pub eq_engine: EqEngine,
+    pub info: SpeakerDevInfo,
+    pub simple_eq: Option<SimpleEqState>,
+    pub advanced_eq: Option<Advanced5BandEqState>,
+    pub advanced_7band_eq: Option<Advanced7BandEqState>,
+    pub gatt_session_open: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireLogEntry {
+    pub ts_ms: u64,
+    pub direction: String, // "INFO" | "TX" | "RX" | "ERR"
+    pub target: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotDto {
+    pub speakers: Vec<SpeakerCardDto>,
+    pub active_ble_mac: Option<String>,
+    pub dismissed_count: usize,
+    pub logs: Vec<WireLogEntry>,
+}
+
+struct ActiveSession {
+    ble_mac: String,
+    pid: u16,
+    mid: u8,
+    session: JblSpeakerSession,
+    last_info: SpeakerDevInfo,
+    last_simple_eq: Option<SimpleEqState>,
+    last_adv_eq: Option<Advanced5BandEqState>,
+    last_adv7_eq: Option<Advanced7BandEqState>,
+}
+
+pub struct AppState {
+    scanner: Arc<StdMutex<Option<ContinuousBleScanner>>>,
+    active: TokioMutex<Option<ActiveSession>>,
+    saved: StdMutex<Vec<SavedSpeaker>>,
+    saved_path: PathBuf,
+    /// Identidades ocultadas manualmente pelo usuario na sessao atual (limpas ao clicar em Restaurar / Atualizar).
+    dismissed: StdMutex<HashSet<String>>,
+    /// Caminho do binario ja baixado e verificado via SHA-256 aguardando reinicio.
+    staged_update: StdMutex<Option<PathBuf>>,
+    logs: StdMutex<VecDeque<WireLogEntry>>,
+}
+
+fn compute_crc_from_classic(classic_mac: Option<&str>) -> Option<u16> {
+    classic_mac
+        .and_then(parse_mac_str)
+        .map(crc16_mac_u64)
+        .filter(|&crc| crc != 0)
+}
+
+fn canonical_dismiss_key(pid: u16, classic_mac_crc: Option<u16>, classic_mac: Option<&str>, ble_mac: &str) -> String {
+    let crc = classic_mac_crc
+        .filter(|&c| c != 0)
+        .or_else(|| compute_crc_from_classic(classic_mac));
+    if let Some(c) = crc {
+        format!("pid:{:04X}:crc:{:04X}", pid, c)
+    } else if let Some(cm) = classic_mac {
+        format!("classic:{}", cm.to_uppercase())
+    } else {
+        format!("ble:{}", ble_mac.to_uppercase())
+    }
+}
+
+fn same_identity(
+    pid_a: u16,
+    crc_a: Option<u16>,
+    classic_a: Option<&str>,
+    ble_a: &str,
+    pid_b: u16,
+    crc_b: Option<u16>,
+    classic_b: Option<&str>,
+    ble_b: &str,
+) -> bool {
+    if let (Some(ca), Some(cb)) = (classic_a, classic_b) {
+        if !ca.is_empty() && ca.eq_ignore_ascii_case(cb) {
+            return true;
+        }
+    }
+    let eff_crc_a = crc_a
+        .filter(|&c| c != 0)
+        .or_else(|| compute_crc_from_classic(classic_a));
+    let eff_crc_b = crc_b
+        .filter(|&c| c != 0)
+        .or_else(|| compute_crc_from_classic(classic_b));
+    if pid_a != 0 && pid_a == pid_b {
+        if let (Some(ka), Some(kb)) = (eff_crc_a, eff_crc_b) {
+            if ka == kb {
+                return true;
+            }
+        }
+    }
+    !ble_a.is_empty() && ble_a.eq_ignore_ascii_case(ble_b)
+}
+
+fn is_generic_name(name: &str, model_name: &str) -> bool {
+    let n = name.trim();
+    n.is_empty() || n.eq_ignore_ascii_case(model_name.trim())
+}
+
+fn merge_saved_into(target: &mut SavedSpeaker, incoming: SavedSpeaker) {
+    // Atualiza MAC BLE mais recente (ex: Flip 7 com MAC rotativo)
+    if !incoming.ble_mac.is_empty() {
+        target.ble_mac = incoming.ble_mac;
+    }
+    if incoming.classic_mac.is_some() {
+        target.classic_mac = incoming.classic_mac;
+    }
+    let inc_crc = incoming
+        .classic_mac_crc
+        .filter(|&c| c != 0)
+        .or_else(|| compute_crc_from_classic(target.classic_mac.as_deref()));
+    if inc_crc.is_some() {
+        target.classic_mac_crc = inc_crc;
+    }
+    if is_generic_name(&target.name, &target.model_name)
+        && !is_generic_name(&incoming.name, &incoming.model_name)
+    {
+        target.name = incoming.name;
+    }
+    if incoming.last_battery_percent.is_some() {
+        target.last_battery_percent = incoming.last_battery_percent;
+        target.last_charging = incoming.last_charging;
+    }
+    if incoming.last_firmware.is_some() {
+        target.last_firmware = incoming.last_firmware;
+    }
+    if incoming.pid != 0 {
+        target.pid = incoming.pid;
+    }
+    target.mid = incoming.mid;
+    target.color = incoming.color;
+    target.image_path = incoming.image_path;
+    target.supports_partyboost = incoming.supports_partyboost;
+    target.supports_auracast = incoming.supports_auracast;
+    target.eq_engine = incoming.eq_engine;
+}
+
+fn deduplicate_saved(list: &mut Vec<SavedSpeaker>) -> bool {
+    let orig_len = list.len();
+    let mut changed = false;
+    for sv in list.iter_mut() {
+        if sv.classic_mac_crc.unwrap_or(0) == 0 {
+            if let Some(crc) = compute_crc_from_classic(sv.classic_mac.as_deref()) {
+                sv.classic_mac_crc = Some(crc);
+                changed = true;
+            }
+        }
+    }
+
+    let mut unique: Vec<SavedSpeaker> = Vec::with_capacity(orig_len);
+    for sv in list.drain(..) {
+        if let Some(existing) = unique.iter_mut().find(|u| {
+            same_identity(
+                u.pid,
+                u.classic_mac_crc,
+                u.classic_mac.as_deref(),
+                &u.ble_mac,
+                sv.pid,
+                sv.classic_mac_crc,
+                sv.classic_mac.as_deref(),
+                &sv.ble_mac,
+            )
+        }) {
+            merge_saved_into(existing, sv);
+            changed = true;
+        } else {
+            unique.push(sv);
+        }
+    }
+    *list = unique;
+    changed || list.len() != orig_len
+}
+
+impl AppState {
+    fn new() -> Self {
+        let base_dir = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."));
+        let dir = base_dir.join("Auralis");
+        let _ = std::fs::create_dir_all(&dir);
+        let saved_path = dir.join("saved_devices.json");
+        let legacy_path = base_dir.join("JblPortableWin").join("saved_devices.json");
+        let raw_saved = std::fs::read_to_string(&saved_path)
+            .or_else(|_| std::fs::read_to_string(&legacy_path))
+            .ok();
+        let migrated_from_legacy = !saved_path.exists() && legacy_path.exists();
+        let mut saved = raw_saved
+            .and_then(|s| serde_json::from_str::<Vec<SavedSpeaker>>(&s).ok())
+            .unwrap_or_default();
+
+        // Limpa automaticamente duplicatas antigas (ex: Flip 7 com MACs BLE rotacionados),
+        // atualiza caminhos para os SVGs autorais do Auralis e migra de JblPortableWin
+        let mut img_migrated = false;
+        for sv in saved.iter_mut() {
+            let expected_img = resolve_speaker_image(&sv.slug, sv.mid);
+            if sv.image_path != expected_img {
+                sv.image_path = expected_img;
+                img_migrated = true;
+            }
+        }
+        if deduplicate_saved(&mut saved) || migrated_from_legacy || img_migrated {
+            if let Ok(json) = serde_json::to_string_pretty(&saved) {
+                let _ = std::fs::write(&saved_path, json);
+            }
+        }
+
+        Self {
+            scanner: Arc::new(StdMutex::new(None)),
+            active: TokioMutex::new(None),
+            saved: StdMutex::new(saved),
+            saved_path,
+            dismissed: StdMutex::new(HashSet::new()),
+            staged_update: StdMutex::new(None),
+            logs: StdMutex::new(VecDeque::with_capacity(MAX_WIRE_LOGS)),
+        }
+    }
+
+    fn push_log(&self, direction: &str, target: &str, message: impl Into<String>) {
+        let ts_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let entry = WireLogEntry {
+            ts_ms,
+            direction: direction.to_string(),
+            target: target.to_string(),
+            message: message.into(),
+        };
+        if let Ok(mut q) = self.logs.lock() {
+            if q.len() >= MAX_WIRE_LOGS {
+                q.pop_front();
+            }
+            q.push_back(entry);
+        }
+    }
+
+    fn persist_saved_locked(&self, list: &[SavedSpeaker]) {
+        if let Ok(json) = serde_json::to_string_pretty(list) {
+            let _ = std::fs::write(&self.saved_path, json);
+        }
+    }
+
+    fn upsert_from_discovered(&self, sp: &DiscoveredSpeaker) {
+        let spec = lookup_product(sp.adv.pid);
+        let eq_engine = spec.map(|s| s.eq_engine).unwrap_or(EqEngine::None);
+        let classic_mac = sp.paired_classic.as_ref().map(|p| p.classic_mac.clone());
+        let classic_crc = sp
+            .adv
+            .classic_mac_crc
+            .filter(|&c| c != 0)
+            .or_else(|| compute_crc_from_classic(classic_mac.as_deref()));
+        let best_name = sp
+            .paired_classic
+            .as_ref()
+            .map(|p| p.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                if sp.adv_name.is_empty() {
+                    None
+                } else {
+                    Some(sp.adv_name.clone())
+                }
+            })
+            .unwrap_or_else(|| sp.model_name.clone());
+
+        if let Ok(mut list) = self.saved.lock() {
+            if let Some(existing) = list.iter_mut().find(|x| {
+                same_identity(
+                    x.pid,
+                    x.classic_mac_crc,
+                    x.classic_mac.as_deref(),
+                    &x.ble_mac,
+                    sp.adv.pid,
+                    classic_crc,
+                    classic_mac.as_deref(),
+                    &sp.ble_mac,
+                )
+            }) {
+                // Atualiza MAC BLE in-place quando a caixa (ex: Flip 7) gira endereco BLE aleatorio
+                existing.ble_mac = sp.ble_mac.clone();
+                if is_generic_name(&existing.name, &existing.model_name) {
+                    existing.name = best_name;
+                }
+                if classic_mac.is_some() {
+                    existing.classic_mac = classic_mac;
+                }
+                if classic_crc.is_some() {
+                    existing.classic_mac_crc = classic_crc;
+                }
+                existing.pid = sp.adv.pid;
+                existing.mid = sp.adv.mid;
+                existing.color = sp.color.clone();
+                existing.image_path = resolve_speaker_image(&sp.slug, sp.adv.mid);
+                existing.supports_partyboost = sp.supports_partyboost;
+                existing.supports_auracast = sp.supports_auracast;
+                existing.eq_engine = eq_engine;
+            } else {
+                list.push(SavedSpeaker {
+                    ble_mac: sp.ble_mac.clone(),
+                    classic_mac,
+                    classic_mac_crc: classic_crc,
+                    pid: sp.adv.pid,
+                    mid: sp.adv.mid,
+                    name: best_name,
+                    model_name: sp.model_name.clone(),
+                    slug: sp.slug.clone(),
+                    color: sp.color.clone(),
+                    image_path: resolve_speaker_image(&sp.slug, sp.adv.mid),
+                    supports_partyboost: sp.supports_partyboost,
+                    supports_auracast: sp.supports_auracast,
+                    eq_engine,
+                    last_battery_percent: None,
+                    last_charging: None,
+                    last_firmware: None,
+                });
+            }
+            deduplicate_saved(&mut list);
+            self.persist_saved_locked(&list);
+        }
+    }
+
+    fn upsert_from_gatt_info(&self, ble_mac: &str, pid: u16, mid: u8, info: &SpeakerDevInfo) {
+        let spec = lookup_product(pid);
+        let model_name = spec
+            .map(|s| s.model_name.to_string())
+            .unwrap_or_else(|| format!("JBL 0x{:04X}", pid));
+        let slug = spec
+            .map(|s| s.slug.to_string())
+            .unwrap_or_else(|| format!("pid_{:04x}", pid));
+        let color = jbl_core::catalog::color_name(pid, mid).to_string();
+        let img = resolve_speaker_image(&slug, mid);
+        let classic_crc = compute_crc_from_classic(info.classic_mac.as_deref());
+
+        if let Ok(mut list) = self.saved.lock() {
+            if let Some(existing) = list.iter_mut().find(|x| {
+                same_identity(
+                    x.pid,
+                    x.classic_mac_crc,
+                    x.classic_mac.as_deref(),
+                    &x.ble_mac,
+                    pid,
+                    classic_crc,
+                    info.classic_mac.as_deref(),
+                    ble_mac,
+                )
+            }) {
+                existing.ble_mac = ble_mac.to_uppercase();
+                if let Some(ref n) = info.name {
+                    if !n.is_empty() {
+                        existing.name = n.clone();
+                    }
+                }
+                if let Some(ref cm) = info.classic_mac {
+                    existing.classic_mac = Some(cm.clone());
+                }
+                if classic_crc.is_some() {
+                    existing.classic_mac_crc = classic_crc;
+                }
+                if let Some(b) = info.battery {
+                    existing.last_battery_percent = Some(b.percent);
+                    existing.last_charging = Some(b.charging);
+                }
+                if let Some(ref fw) = info.firmware_version {
+                    existing.last_firmware = Some(fw.clone());
+                }
+                existing.pid = pid;
+                existing.mid = mid;
+                existing.color = color;
+                existing.image_path = img;
+            } else {
+                list.push(SavedSpeaker {
+                    ble_mac: ble_mac.to_uppercase(),
+                    classic_mac: info.classic_mac.clone(),
+                    classic_mac_crc: classic_crc,
+                    pid,
+                    mid,
+                    name: info.name.clone().unwrap_or_else(|| model_name.clone()),
+                    model_name,
+                    slug,
+                    color,
+                    image_path: img,
+                    supports_partyboost: spec.map(|s| s.supports_partyboost).unwrap_or(true),
+                    supports_auracast: spec.map(|s| s.supports_auracast).unwrap_or(false),
+                    eq_engine: spec.map(|s| s.eq_engine).unwrap_or(EqEngine::None),
+                    last_battery_percent: info.battery.map(|b| b.percent),
+                    last_charging: info.battery.map(|b| b.charging),
+                    last_firmware: info.firmware_version.clone(),
+                });
+            }
+            deduplicate_saved(&mut list);
+            self.persist_saved_locked(&list);
+        }
+    }
+
+    async fn build_snapshot(&self) -> SnapshotDto {
+        let dismissed_set: HashSet<String> = self
+            .dismissed
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let dismissed_count = dismissed_set.len();
+
+        let live_raw: Vec<DiscoveredSpeaker> = self
+            .scanner
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.snapshot(BLE_TTL)))
+            .unwrap_or_default();
+
+        // Filtra caixas ocultadas/excluidas manualmente nesta sessao antes de salvar ou renderizar
+        let live_list: Vec<DiscoveredSpeaker> = live_raw
+            .into_iter()
+            .filter(|sp| {
+                let k = canonical_dismiss_key(
+                    sp.adv.pid,
+                    sp.adv.classic_mac_crc,
+                    sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str()),
+                    &sp.ble_mac,
+                );
+                !dismissed_set.contains(&k)
+                    && !dismissed_set.contains(&format!("ble:{}", sp.ble_mac.to_uppercase()))
+            })
+            .collect();
+
+        for sp in &live_list {
+            self.upsert_from_discovered(sp);
+        }
+
+        let paired_classic = self
+            .scanner
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.paired_jbl_classic()))
+            .unwrap_or_default();
+
+        let active_guard = self.active.lock().await;
+        let active_ble_mac = active_guard.as_ref().map(|a| a.ble_mac.clone());
+        let active_info = active_guard
+            .as_ref()
+            .map(|a| (a.ble_mac.clone(), a.last_info.clone()));
+        drop(active_guard);
+
+        let saved_list = self.saved.lock().map(|g| g.clone()).unwrap_or_default();
+        let mut cards: Vec<SpeakerCardDto> = Vec::new();
+
+        // 1) Primeiro, todas as caixas detectadas ao vivo pelo BLE
+        for sp in &live_list {
+            let spec = lookup_product(sp.adv.pid);
+            let live_classic = sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str());
+            let live_crc = sp
+                .adv
+                .classic_mac_crc
+                .filter(|&c| c != 0)
+                .or_else(|| compute_crc_from_classic(live_classic));
+
+            let saved_match = saved_list.iter().find(|s| {
+                same_identity(
+                    s.pid,
+                    s.classic_mac_crc,
+                    s.classic_mac.as_deref(),
+                    &s.ble_mac,
+                    sp.adv.pid,
+                    live_crc,
+                    live_classic,
+                    &sp.ble_mac,
+                )
+            });
+
+            let is_open = active_ble_mac
+                .as_deref()
+                .map(|m| m.eq_ignore_ascii_case(&sp.ble_mac))
+                .unwrap_or(false);
+
+            let active_batt: Option<BatteryReading> = if is_open {
+                active_info.as_ref().and_then(|(_, i)| i.battery)
+            } else {
+                None
+            };
+            let active_role = if is_open {
+                active_info.as_ref().and_then(|(_, i)| i.role)
+            } else {
+                None
+            };
+
+            let display_name = saved_match
+                .map(|s| s.name.clone())
+                .filter(|n| !n.is_empty())
+                .or_else(|| sp.paired_classic.as_ref().map(|p| p.name.clone()))
+                .or_else(|| {
+                    if !sp.adv_name.is_empty() {
+                        Some(sp.adv_name.clone())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| sp.model_name.clone());
+
+            cards.push(SpeakerCardDto {
+                ble_mac: sp.ble_mac.clone(),
+                ble_address_is_random: sp.ble_address_is_random,
+                classic_mac: sp
+                    .paired_classic
+                    .as_ref()
+                    .map(|p| p.classic_mac.clone())
+                    .or_else(|| saved_match.and_then(|s| s.classic_mac.clone())),
+                classic_mac_crc: live_crc.or_else(|| saved_match.and_then(|s| s.classic_mac_crc)),
+                pid: sp.adv.pid,
+                mid: sp.adv.mid,
+                display_name,
+                model_name: sp.model_name.clone(),
+                slug: sp.slug.clone(),
+                color: sp.color.clone(),
+                image_path: resolve_speaker_image(&sp.slug, sp.adv.mid),
+                rssi_dbm: sp.rssi_dbm,
+                online: true,
+                is_ble_connectable: sp.is_ble_connectable || is_open,
+                is_a2dp_connected: sp
+                    .paired_classic
+                    .as_ref()
+                    .map(|p| p.is_connected)
+                    .unwrap_or(false),
+                is_gatt_session_open: is_open,
+                role: active_role.unwrap_or(sp.adv.role),
+                auracast_active: sp.adv.adv_auracast_active,
+                supports_partyboost: sp.supports_partyboost,
+                supports_auracast: sp.supports_auracast,
+                eq_engine: spec.map(|s| s.eq_engine).unwrap_or(EqEngine::None),
+                battery_percent: active_batt
+                    .map(|b| b.percent)
+                    .or_else(|| saved_match.and_then(|s| s.last_battery_percent)),
+                battery_charging: active_batt
+                    .map(|b| b.charging)
+                    .or_else(|| saved_match.and_then(|s| s.last_charging)),
+                battery_coarse_3bit: Some(sp.adv.battery_coarse_3bit),
+                firmware: saved_match.and_then(|s| s.last_firmware.clone()),
+            });
+        }
+
+        // 2) Depois, caixas salvas em "Meus produtos" que estao offline/desligadas no momento
+        for sv in &saved_list {
+            if cards.iter().any(|c| {
+                same_identity(
+                    c.pid,
+                    c.classic_mac_crc,
+                    c.classic_mac.as_deref(),
+                    &c.ble_mac,
+                    sv.pid,
+                    sv.classic_mac_crc,
+                    sv.classic_mac.as_deref(),
+                    &sv.ble_mac,
+                )
+            }) {
+                continue;
+            }
+            let is_open = active_ble_mac
+                .as_deref()
+                .map(|m| m.eq_ignore_ascii_case(&sv.ble_mac))
+                .unwrap_or(false);
+            let is_a2dp = sv
+                .classic_mac
+                .as_ref()
+                .map(|cm| {
+                    paired_classic
+                        .iter()
+                        .any(|p| p.classic_mac.eq_ignore_ascii_case(cm) && p.is_connected)
+                })
+                .unwrap_or(false);
+            let active_role = if is_open {
+                active_info
+                    .as_ref()
+                    .and_then(|(_, i)| i.role)
+                    .unwrap_or(DeviceRole::Normal)
+            } else {
+                DeviceRole::Normal
+            };
+
+            cards.push(SpeakerCardDto {
+                ble_mac: sv.ble_mac.clone(),
+                ble_address_is_random: true,
+                classic_mac: sv.classic_mac.clone(),
+                classic_mac_crc: sv.classic_mac_crc,
+                pid: sv.pid,
+                mid: sv.mid,
+                display_name: sv.name.clone(),
+                model_name: sv.model_name.clone(),
+                slug: sv.slug.clone(),
+                color: sv.color.clone(),
+                image_path: resolve_speaker_image(&sv.slug, sv.mid),
+                rssi_dbm: -100,
+                online: is_open || is_a2dp,
+                is_ble_connectable: is_open,
+                is_a2dp_connected: is_a2dp,
+                is_gatt_session_open: is_open,
+                role: active_role,
+                auracast_active: false,
+                supports_partyboost: sv.supports_partyboost,
+                supports_auracast: sv.supports_auracast,
+                eq_engine: sv.eq_engine,
+                battery_percent: sv.last_battery_percent,
+                battery_charging: sv.last_charging,
+                battery_coarse_3bit: None,
+                firmware: sv.last_firmware.clone(),
+            });
+        }
+
+        // Ordena: A2DP conectada primeiro, depois GATT aberta, depois online por RSSI
+        cards.sort_by(|a, b| {
+            b.is_a2dp_connected
+                .cmp(&a.is_a2dp_connected)
+                .then(b.is_gatt_session_open.cmp(&a.is_gatt_session_open))
+                .then(b.online.cmp(&a.online))
+                .then(b.rssi_dbm.cmp(&a.rssi_dbm))
+        });
+
+        let logs = self
+            .logs
+            .lock()
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default();
+
+        SnapshotDto {
+            speakers: cards,
+            active_ble_mac,
+            dismissed_count,
+            logs,
+        }
+    }
+}
+
+fn resolve_speaker_image(slug: &str, _mid: u8) -> String {
+    match slug {
+        "boombox3" => "assets/speakers/boombox.svg".to_string(),
+        "xtreme4" => "assets/speakers/xtreme.svg".to_string(),
+        "flip7" => "assets/speakers/flip.svg".to_string(),
+        _ => "assets/speakers/generic.svg".to_string(),
+    }
+}
+
+fn format_frames_hex(frames: &[AaFrame]) -> String {
+    if frames.is_empty() {
+        return "(sem resposta)".to_string();
+    }
+    frames
+        .iter()
+        .map(|f| {
+            f.raw
+                .iter()
+                .map(|b| format!("{:02x}", b))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn find_known_meta(state: &AppState, ble_mac: &str) -> (bool, Option<u16>, u8) {
+    if let Ok(guard) = state.scanner.lock() {
+        if let Some(ref sc) = *guard {
+            for sp in sc.snapshot(BLE_TTL) {
+                if sp.ble_mac.eq_ignore_ascii_case(ble_mac) {
+                    return (sp.ble_address_is_random, Some(sp.adv.pid), sp.adv.mid);
+                }
+            }
+        }
+    }
+    if let Ok(list) = state.saved.lock() {
+        if let Some(sv) = list
+            .iter()
+            .find(|s| s.ble_mac.eq_ignore_ascii_case(ble_mac))
+        {
+            return (true, Some(sv.pid), sv.mid);
+        }
+    }
+    (true, None, 0x01)
+}
+
+fn build_detail_dto(active: &ActiveSession) -> SpeakerDetailDto {
+    let spec = lookup_product(active.pid);
+    let model_name = spec
+        .map(|s| s.model_name.to_string())
+        .unwrap_or_else(|| format!("JBL 0x{:04X}", active.pid));
+    let slug = spec
+        .map(|s| s.slug.to_string())
+        .unwrap_or_else(|| format!("pid_{:04x}", active.pid));
+    let color = jbl_core::catalog::color_name(active.pid, active.mid).to_string();
+    SpeakerDetailDto {
+        ble_mac: active.ble_mac.clone(),
+        pid: active.pid,
+        model_name,
+        slug: slug.clone(),
+        color,
+        image_path: resolve_speaker_image(&slug, active.mid),
+        supports_partyboost: spec.map(|s| s.supports_partyboost).unwrap_or(true),
+        supports_auracast: spec.map(|s| s.supports_auracast).unwrap_or(false),
+        eq_engine: spec.map(|s| s.eq_engine).unwrap_or(EqEngine::None),
+        info: active.last_info.clone(),
+        simple_eq: active.last_simple_eq.clone(),
+        advanced_eq: active.last_adv_eq.clone(),
+        advanced_7band_eq: active.last_adv7_eq.clone(),
+        gatt_session_open: true,
+    }
+}
+
+async fn ensure_active_session<'a>(
+    state: &'a AppState,
+    ble_mac: &str,
+) -> Result<tokio::sync::MutexGuard<'a, Option<ActiveSession>>, String> {
+    let mut guard = state.active.lock().await;
+    if let Some(ref act) = *guard {
+        if act.ble_mac.eq_ignore_ascii_case(ble_mac) {
+            return Ok(guard);
+        }
+    }
+
+    // Fecha sessao anterior explicitamente antes de abrir outra
+    if let Some(old) = guard.take() {
+        state.push_log("INFO", &old.ble_mac, "Fechando sessao GATT anterior");
+        old.session.close();
+    }
+
+    let addr = parse_mac_str(ble_mac).ok_or_else(|| format!("MAC BLE invalido: {}", ble_mac))?;
+    let (is_random, known_pid, mid) = find_known_meta(state, ble_mac);
+
+    state.push_log(
+        "INFO",
+        ble_mac,
+        format!("Abrindo conexao BLE GATT (PID={:?})...", known_pid.map(|p| format!("0x{:04X}", p))),
+    );
+
+    let mut session = JblSpeakerSession::connect(addr, is_random, known_pid)
+        .await
+        .map_err(|e| {
+            state.push_log("ERR", ble_mac, format!("Falha GATT: {e}"));
+            format!("{e}")
+        })?;
+
+    let info = session.read_full_info().await.map_err(|e| {
+        state.push_log("ERR", ble_mac, format!("Falha read_full_info: {e}"));
+        format!("{e}")
+    })?;
+
+    let resolved_pid = info.pid.or(known_pid).unwrap_or(0);
+    let resolved_mid = info.mid.unwrap_or(mid);
+    let eq_engine = lookup_product(resolved_pid)
+        .map(|s| s.eq_engine)
+        .unwrap_or(EqEngine::None);
+
+    let mut simple_eq = None;
+    let mut adv_eq = None;
+    let mut adv7_eq = None;
+    match eq_engine {
+        EqEngine::Simple3Band => {
+            if let Ok((st, frames)) = session.read_simple_eq().await {
+                state.push_log("RX", ble_mac, format!("SimpleEQ: {}", format_frames_hex(&frames)));
+                simple_eq = st;
+            }
+        }
+        EqEngine::Advanced5BandBiquad => {
+            if let Ok((st, frames)) = session.read_advanced_eq().await {
+                state.push_log("RX", ble_mac, format!("AdvEQ 5B: {}", format_frames_hex(&frames)));
+                adv_eq = st;
+            }
+        }
+        EqEngine::Advanced7BandFloat => {
+            if let Ok((st, frames)) = session.read_flip7_eq().await {
+                state.push_log("RX", ble_mac, format!("AdvEQ 7B: {}", format_frames_hex(&frames)));
+                adv7_eq = st;
+            }
+        }
+        EqEngine::None => {}
+    }
+
+    state.upsert_from_gatt_info(ble_mac, resolved_pid, resolved_mid, &info);
+    state.push_log(
+        "RX",
+        ble_mac,
+        format!(
+            "Conectado: {} | Bat={:?} | FW={:?} | Role={:?}",
+            info.name.as_deref().unwrap_or("-"),
+            info.battery.map(|b| format!("{}%{}", b.percent, if b.charging { " ⚡" } else { "" })),
+            info.firmware_version,
+            info.role
+        ),
+    );
+
+    *guard = Some(ActiveSession {
+        ble_mac: ble_mac.to_uppercase(),
+        pid: resolved_pid,
+        mid: resolved_mid,
+        session,
+        last_info: info,
+        last_simple_eq: simple_eq,
+        last_adv_eq: adv_eq,
+        last_adv7_eq: adv7_eq,
+    });
+
+    Ok(guard)
+}
+
+#[tauri::command]
+async fn get_speakers_snapshot(state: State<'_, AppState>) -> Result<SnapshotDto, String> {
+    Ok(state.build_snapshot().await)
+}
+
+#[tauri::command]
+async fn connect_speaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+) -> Result<SpeakerDetailDto, String> {
+    let guard = ensure_active_session(&state, &ble_mac).await?;
+    let dto = build_detail_dto(guard.as_ref().unwrap());
+    drop(guard);
+    let _ = app.emit("speakers-updated", ());
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn refresh_active_speaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<SpeakerDetailDto>, String> {
+    let mut guard = state.active.lock().await;
+    let Some(ref mut act) = *guard else {
+        return Ok(None);
+    };
+    let info = act
+        .session
+        .read_full_info()
+        .await
+        .map_err(|e| format!("{e}"))?;
+    act.last_info = info.clone();
+    let eq_engine = lookup_product(act.pid)
+        .map(|s| s.eq_engine)
+        .unwrap_or(EqEngine::None);
+    match eq_engine {
+        EqEngine::Simple3Band => {
+            if let Ok((st, _)) = act.session.read_simple_eq().await {
+                act.last_simple_eq = st;
+            }
+        }
+        EqEngine::Advanced5BandBiquad => {
+            if let Ok((st, _)) = act.session.read_advanced_eq().await {
+                act.last_adv_eq = st;
+            }
+        }
+        EqEngine::Advanced7BandFloat => {
+            if let Ok((st, _)) = act.session.read_flip7_eq().await {
+                act.last_adv7_eq = st;
+            }
+        }
+        EqEngine::None => {}
+    }
+    state.upsert_from_gatt_info(&act.ble_mac, act.pid, act.mid, &info);
+    let dto = build_detail_dto(act);
+    drop(guard);
+    let _ = app.emit("speakers-updated", ());
+    Ok(Some(dto))
+}
+
+#[tauri::command]
+async fn disconnect_active_speaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut guard = state.active.lock().await;
+    if let Some(old) = guard.take() {
+        state.push_log("INFO", &old.ble_mac, "Sessao BLE GATT fechada pelo usuario");
+        old.session.close();
+    }
+    drop(guard);
+    let _ = app.emit("speakers-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_feedback_tone(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+    enabled: bool,
+) -> Result<SpeakerDetailDto, String> {
+    let mut guard = ensure_active_session(&state, &ble_mac).await?;
+    let act = guard.as_mut().unwrap();
+    state.push_log(
+        "TX",
+        &act.ble_mac,
+        format!("AA 67 01 {:02x} (Sons de aviso {})", if enabled { 1 } else { 0 }, if enabled { "ON" } else { "OFF" }),
+    );
+    let frames = act
+        .session
+        .set_feedback_tone(enabled)
+        .await
+        .map_err(|e| {
+            state.push_log("ERR", &act.ble_mac, format!("{e}"));
+            format!("{e}")
+        })?;
+    state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
+    if let Ok(confirmed) = act.session.read_feedback_tone().await {
+        act.last_info.feedback_tone = Some(confirmed);
+    } else {
+        act.last_info.feedback_tone = Some(enabled);
+    }
+    let dto = build_detail_dto(act);
+    drop(guard);
+    let _ = app.emit("speakers-updated", ());
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn set_link_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+    mode: String,
+    is_secondary: bool,
+) -> Result<String, String> {
+    let link_mode = match mode.to_lowercase().as_str() {
+        "off" => LinkMode::Off,
+        "partyboost" | "pb" => LinkMode::PartyBoost,
+        "auracast" | "ac" => LinkMode::Auracast,
+        other => return Err(format!("Modo invalido: {}", other)),
+    };
+
+    if !is_secondary {
+        // Caixa PRINCIPAL: usa e MANTEM a sessao BLE persistente aberta (validado ao vivo na Boombox 3!)
+        // para permitir desligar PartyBoost/Auracast depois pela mesma conexao.
+        let mut guard = ensure_active_session(&state, &ble_mac).await?;
+        let act = guard.as_mut().unwrap();
+        state.push_log(
+            "TX",
+            &act.ble_mac,
+            format!("AA 6A 01 {:02x} ({:?} na principal)", link_mode.wire_byte(), link_mode),
+        );
+        let frames = act
+            .session
+            .set_link_mode(link_mode)
+            .await
+            .map_err(|e| {
+                state.push_log("ERR", &act.ble_mac, format!("{e}"));
+                format!("{e}")
+            })?;
+        let rx_str = format_frames_hex(&frames);
+        state.push_log("RX", &act.ble_mac, &rx_str);
+        // Atualiza role local imediatamente
+        for f in &frames {
+            if f.cmd == 0x16 && !f.payload.is_empty() {
+                act.last_info.role = Some(DeviceRole::from_byte(f.payload[0]));
+            } else if f.cmd == 0x6B && !f.payload.is_empty() && f.payload[0] == 0 {
+                act.last_info.role = Some(DeviceRole::Normal);
+            }
+        }
+        drop(guard);
+        let _ = app.emit("speakers-updated", ());
+        return Ok(rx_str);
+    }
+
+    // Caixa SECUNDARIA / PROXIMA ("Adicionar colunas"):
+    // Espelha PartyBoostViewModel.kt: abre BLE temporario -> AA 6A 01 <mode> -> AA 17 00 -> fecha BLE na hora!
+    let addr = parse_mac_str(&ble_mac).ok_or_else(|| format!("MAC invalido: {}", ble_mac))?;
+    let (is_random, known_pid, _) = find_known_meta(&state, &ble_mac);
+
+    state.push_log(
+        "TX",
+        &ble_mac,
+        format!(
+            "Adicionando caixa proxima em {:?} (BLE temporario -> AA 6A 01 {:02x} -> fechar)",
+            link_mode,
+            link_mode.wire_byte()
+        ),
+    );
+
+    let mut temp_session = JblSpeakerSession::connect(addr, is_random, known_pid)
+        .await
+        .map_err(|e| {
+            state.push_log("ERR", &ble_mac, format!("Falha BLE secundaria: {e}"));
+            format!("{e}")
+        })?;
+
+    let res = temp_session.set_link_mode(link_mode).await;
+    // Fecha imediatamente para liberar o radio da caixa secundaria sincronizar audio com a principal!
+    temp_session.close();
+
+    let frames = res.map_err(|e| {
+        state.push_log("ERR", &ble_mac, format!("Erro SetLinkMode secundaria: {e}"));
+        format!("{e}")
+    })?;
+    let rx_str = format_frames_hex(&frames);
+    state.push_log(
+        "RX",
+        &ble_mac,
+        format!("Secundaria sincronizada e BLE liberado: {}", rx_str),
+    );
+    let _ = app.emit("speakers-updated", ());
+    Ok(rx_str)
+}
+
+#[tauri::command]
+async fn set_simple_eq(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+    bass: i8,
+    mid: i8,
+    treble: i8,
+) -> Result<SpeakerDetailDto, String> {
+    let mut guard = ensure_active_session(&state, &ble_mac).await?;
+    let act = guard.as_mut().unwrap();
+    state.push_log(
+        "TX",
+        &act.ble_mac,
+        format!("AA 6E (SimpleEQ 3B: Bass={bass}, Mid={mid}, Treble={treble})"),
+    );
+    let frames = act
+        .session
+        .set_simple_eq(bass, mid, treble)
+        .await
+        .map_err(|e| {
+            state.push_log("ERR", &act.ble_mac, format!("{e}"));
+            format!("{e}")
+        })?;
+    state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
+    act.last_simple_eq = Some(SimpleEqState {
+        scope: 2,
+        active_category: 0xC1,
+        bass: bass.clamp(-2, 2),
+        mid: mid.clamp(-2, 2),
+        treble: treble.clamp(-2, 2),
+    });
+    let dto = build_detail_dto(act);
+    drop(guard);
+    let _ = app.emit("speakers-updated", ());
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn set_5band_eq(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+    bands: [i8; 5],
+) -> Result<SpeakerDetailDto, String> {
+    let mut guard = ensure_active_session(&state, &ble_mac).await?;
+    let act = guard.as_mut().unwrap();
+    state.push_log("TX", &act.ble_mac, format!("AA 97 (5-Band Custom: {:?})", bands));
+    let frames = act
+        .session
+        .set_xtreme4_custom_eq(bands)
+        .await
+        .map_err(|e| {
+            state.push_log("ERR", &act.ble_mac, format!("{e}"));
+            format!("{e}")
+        })?;
+    state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
+    act.last_adv_eq = Some(Advanced5BandEqState {
+        active_category: 0xC1,
+        active_name: "Custom".to_string(),
+        scope: 6,
+        custom_bands: bands.to_vec(),
+    });
+    let dto = build_detail_dto(act);
+    drop(guard);
+    let _ = app.emit("speakers-updated", ());
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn set_7band_eq(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+    gains: [f32; 7],
+) -> Result<SpeakerDetailDto, String> {
+    let mut guard = ensure_active_session(&state, &ble_mac).await?;
+    let act = guard.as_mut().unwrap();
+    state.push_log("TX", &act.ble_mac, format!("AA 97 (7-Band Flip7: {:?})", gains));
+    let frames = act
+        .session
+        .set_flip7_custom_eq(gains)
+        .await
+        .map_err(|e| {
+            state.push_log("ERR", &act.ble_mac, format!("{e}"));
+            format!("{e}")
+        })?;
+    state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
+    act.last_adv7_eq = Some(Advanced7BandEqState {
+        active_category: 0xC2,
+        active_name: "CustomC2".to_string(),
+        sample_rate: 48000,
+        custom_gains: gains.to_vec(),
+        frequencies: vec![125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0],
+    });
+    let dto = build_detail_dto(act);
+    drop(guard);
+    let _ = app.emit("speakers-updated", ());
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn set_preset_eq(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+    preset: String,
+) -> Result<SpeakerDetailDto, String> {
+    let mut guard = ensure_active_session(&state, &ble_mac).await?;
+    let act = guard.as_mut().unwrap();
+    state.push_log("TX", &act.ble_mac, format!("Preset EQ '{}'", preset));
+    let frames = act
+        .session
+        .set_preset_eq(&preset)
+        .await
+        .map_err(|e| {
+            state.push_log("ERR", &act.ble_mac, format!("{e}"));
+            format!("{e}")
+        })?;
+    state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
+    let eq_engine = lookup_product(act.pid)
+        .map(|s| s.eq_engine)
+        .unwrap_or(EqEngine::None);
+    match eq_engine {
+        EqEngine::Advanced5BandBiquad => {
+            if let Ok((st, _)) = act.session.read_advanced_eq().await {
+                if st.is_some() {
+                    act.last_adv_eq = st;
+                }
+            }
+        }
+        EqEngine::Advanced7BandFloat => {
+            if let Ok((st, _)) = act.session.read_flip7_eq().await {
+                if st.is_some() {
+                    act.last_adv7_eq = st;
+                }
+            }
+        }
+        _ => {}
+    }
+    let dto = build_detail_dto(act);
+    drop(guard);
+    let _ = app.emit("speakers-updated", ());
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn remove_saved_speaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+    classic_mac: Option<String>,
+    pid: Option<u16>,
+    classic_mac_crc: Option<u16>,
+) -> Result<(), String> {
+    let target_pid = pid.unwrap_or(0);
+    let target_crc = classic_mac_crc
+        .filter(|&c| c != 0)
+        .or_else(|| compute_crc_from_classic(classic_mac.as_deref()));
+
+    // 1) Fecha sessao GATT se for a caixa removida
+    {
+        let mut active_guard = state.active.lock().await;
+        if let Some(ref act) = *active_guard {
+            let matches_active = same_identity(
+                act.pid,
+                compute_crc_from_classic(act.last_info.classic_mac.as_deref()),
+                act.last_info.classic_mac.as_deref(),
+                &act.ble_mac,
+                target_pid,
+                target_crc,
+                classic_mac.as_deref(),
+                &ble_mac,
+            );
+            if matches_active {
+                if let Some(old) = active_guard.take() {
+                    state.push_log("INFO", &old.ble_mac, "Sessao BLE encerrada ao excluir caixa");
+                    old.session.close();
+                }
+            }
+        }
+    }
+
+    // 2) Remove de saved_devices.json (todas as entradas que batam com a mesma caixa fisica)
+    let mut resolved_pid = target_pid;
+    let mut resolved_crc = target_crc;
+    let mut resolved_classic = classic_mac.clone();
+    if let Ok(mut list) = state.saved.lock() {
+        for s in list.iter() {
+            if same_identity(
+                s.pid,
+                s.classic_mac_crc,
+                s.classic_mac.as_deref(),
+                &s.ble_mac,
+                target_pid,
+                target_crc,
+                classic_mac.as_deref(),
+                &ble_mac,
+            ) {
+                if resolved_pid == 0 {
+                    resolved_pid = s.pid;
+                }
+                if resolved_crc.is_none() {
+                    resolved_crc = s.classic_mac_crc;
+                }
+                if resolved_classic.is_none() {
+                    resolved_classic = s.classic_mac.clone();
+                }
+            }
+        }
+        list.retain(|s| {
+            !same_identity(
+                s.pid,
+                s.classic_mac_crc,
+                s.classic_mac.as_deref(),
+                &s.ble_mac,
+                resolved_pid,
+                resolved_crc,
+                resolved_classic.as_deref(),
+                &ble_mac,
+            )
+        });
+        state.persist_saved_locked(&list);
+    }
+
+    // 3) Remove do cache em memoria do scanner BLE continuo
+    if let Ok(guard) = state.scanner.lock() {
+        if let Some(ref sc) = *guard {
+            sc.remove_speaker(
+                &ble_mac,
+                resolved_classic.as_deref(),
+                if resolved_pid != 0 {
+                    Some(resolved_pid)
+                } else {
+                    None
+                },
+                resolved_crc,
+            );
+        }
+    }
+
+    // 4) Oculta na sessao atual para nao reaparecer imediatamente no proximo beacon BLE (limpo ao clicar em Restaurar / Atualizar)
+    if let Ok(mut dismissed) = state.dismissed.lock() {
+        let key = canonical_dismiss_key(
+            resolved_pid,
+            resolved_crc,
+            resolved_classic.as_deref(),
+            &ble_mac,
+        );
+        dismissed.insert(key);
+    }
+
+    state.push_log("INFO", &ble_mac, "Caixa removida de Meus produtos");
+    let _ = app.emit("speakers-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn restore_dismissed_speakers(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Ok(mut dismissed) = state.dismissed.lock() {
+        dismissed.clear();
+    }
+    state.push_log("INFO", "BLE", "Lista de caixas ocultadas limpa — redescobrindo via BLE");
+    let _ = app.emit("speakers-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn get_app_version() -> String {
+    updater::CURRENT_VERSION.to_string()
+}
+
+#[tauri::command]
+async fn check_for_updates(state: State<'_, AppState>) -> Result<updater::UpdateCheckResult, String> {
+    let res = updater::check_latest_release().await;
+    match &res {
+        Ok(r) if r.update_available => {
+            state.push_log(
+                "INFO",
+                "UPDATE",
+                format!(
+                    "Nova versão disponível no GitHub: v{} (atual v{})",
+                    r.latest_version, r.current_version
+                ),
+            );
+        }
+        Ok(r) => {
+            state.push_log(
+                "INFO",
+                "UPDATE",
+                format!("Auralis v{} já está atualizado", r.current_version),
+            );
+        }
+        Err(e) => {
+            state.push_log("ERR", "UPDATE", format!("Falha ao verificar atualizações: {e}"));
+        }
+    }
+    res
+}
+
+#[tauri::command]
+async fn download_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+    sha256_url: Option<String>,
+) -> Result<String, String> {
+    state.push_log("INFO", "UPDATE", "Iniciando download da atualização via GitHub Releases...");
+    let app_emit = app.clone();
+    let (staged, sha) = updater::download_and_verify_update(
+        &download_url,
+        sha256_url.as_deref(),
+        move |ev| {
+            let _ = app_emit.emit("update-progress", ev);
+        },
+    )
+    .await
+    .map_err(|e| {
+        state.push_log("ERR", "UPDATE", &e);
+        e
+    })?;
+
+    if let Ok(mut guard) = state.staged_update.lock() {
+        *guard = Some(staged);
+    }
+    state.push_log(
+        "INFO",
+        "UPDATE",
+        format!("Atualização baixada e verificada (SHA-256 {}...)", &sha[..12]),
+    );
+    Ok(sha)
+}
+
+#[tauri::command]
+async fn apply_update_and_restart(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let staged = state
+        .staged_update
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .ok_or_else(|| "Nenhuma atualização baixada pronta para instalar.".to_string())?;
+
+    // Fecha scanner e sessao BLE com segurança antes de trocar o executável
+    if let Ok(mut sc) = state.scanner.lock() {
+        if let Some(s) = sc.take() {
+            s.stop();
+        }
+    }
+    {
+        let mut active_guard = state.active.lock().await;
+        if let Some(old_sess) = active_guard.take() {
+            old_sess.session.close();
+        }
+    }
+
+    updater::apply_staged_update_and_spawn(&staged)?;
+    app.exit(0);
+    Ok(())
+}
+
+pub fn run() {
+    updater::cleanup_old_binary();
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let state = AppState::new();
+    let scanner_ref = Arc::clone(&state.scanner);
+
+    let app = tauri::Builder::default()
+        .manage(state)
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let handle_bg = handle.clone();
+            let handle_upd = handle.clone();
+            let scanner_bg = Arc::clone(&scanner_ref);
+
+            // Inicia o scanner WinRT BLE em uma thread MTA dedicada (nunca bloqueia nem chama WinRT .get() na thread STA da GUI)
+            std::thread::spawn(move || {
+                let emit_handle = handle_bg.clone();
+                match ContinuousBleScanner::start(move || {
+                    let _ = emit_handle.emit("speakers-updated", ());
+                }) {
+                    Ok(scanner) => {
+                        if let Ok(mut g) = scanner_bg.lock() {
+                            *g = Some(scanner);
+                        }
+                        let st = handle_bg.state::<AppState>();
+                        st.push_log(
+                            "INFO",
+                            "BLE",
+                            "Scanner BLE continuo (0x0057, TTL 120s) iniciado no adaptador Windows",
+                        );
+                        info!("Scanner BLE continuo iniciado");
+                        let _ = handle_bg.emit("speakers-updated", ());
+                    }
+                    Err(e) => {
+                        warn!("Falha ao iniciar scanner BLE continuo: {e}");
+                        let st = handle_bg.state::<AppState>();
+                        st.push_log("ERR", "BLE", format!("Falha ao iniciar scanner BLE: {e}"));
+                    }
+                }
+            });
+
+            // Consulta silenciosa de atualizações no GitHub 3s após abrir
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if let Ok(res) = updater::check_latest_release().await {
+                    if res.update_available {
+                        let st = handle_upd.state::<AppState>();
+                        st.push_log(
+                            "INFO",
+                            "UPDATE",
+                            format!("Atualização v{} detectada no GitHub Releases", res.latest_version),
+                        );
+                        let _ = handle_upd.emit("update-available", res);
+                    }
+                }
+            });
+
+            // Heartbeat leve a cada 3s para manter status A2DP do Windows e TTL sincronizados na UI
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(3));
+                loop {
+                    tick.tick().await;
+                    let _ = handle.emit("speakers-updated", ());
+                }
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_speakers_snapshot,
+            connect_speaker,
+            refresh_active_speaker,
+            disconnect_active_speaker,
+            set_feedback_tone,
+            set_link_mode,
+            set_simple_eq,
+            set_5band_eq,
+            set_7band_eq,
+            set_preset_eq,
+            remove_saved_speaker,
+            restore_dismissed_speakers,
+            get_app_version,
+            check_for_updates,
+            download_update,
+            apply_update_and_restart,
+        ])
+        .build(tauri::generate_context!())
+        .expect("Falha ao inicializar aplicacao Tauri v2");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            let st = app_handle.state::<AppState>();
+            if let Ok(mut sc) = st.scanner.lock() {
+                if let Some(s) = sc.take() {
+                    s.stop();
+                }
+            }
+            if let Ok(mut act) = st.active.try_lock() {
+                if let Some(a) = act.take() {
+                    a.session.close();
+                }
+            };
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_flip7_saved(ble_mac: &str, name: &str, bat: Option<u8>) -> SavedSpeaker {
+        SavedSpeaker {
+            ble_mac: ble_mac.to_string(),
+            classic_mac: Some("50:1B:6A:FC:55:8D".to_string()),
+            classic_mac_crc: None,
+            pid: 0x2107,
+            mid: 0x01,
+            name: name.to_string(),
+            model_name: "JBL Flip 7".to_string(),
+            slug: "flip7".to_string(),
+            color: "Black".to_string(),
+            image_path: "assets/speakers/flip7/01_black.png".to_string(),
+            supports_partyboost: false,
+            supports_auracast: true,
+            eq_engine: EqEngine::Advanced7BandFloat,
+            last_battery_percent: bat,
+            last_charging: Some(false),
+            last_firmware: Some("0.7.6.0".to_string()),
+        }
+    }
+
+    #[test]
+    fn deduplicates_legacy_flip7_saved_entries_with_rotated_ble_macs() {
+        let mut list = vec![
+            mk_flip7_saved("68:62:B0:EB:3E:FC", "JBL Flip 7", None),
+            mk_flip7_saved("55:B9:AC:C0:2D:37", "JBL Flip 7 de Arthur.", Some(100)),
+        ];
+        assert!(deduplicate_saved(&mut list));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].ble_mac, "55:B9:AC:C0:2D:37");
+        assert_eq!(list[0].name, "JBL Flip 7 de Arthur.");
+        assert_eq!(list[0].last_battery_percent, Some(100));
+        assert_eq!(list[0].classic_mac_crc, Some(0x8F4A));
+    }
+}

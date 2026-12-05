@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2/capability.json",
+  "identifier": "default",
+  "description": "Permissoes padrao da janela principal do JBL Portable Windows",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

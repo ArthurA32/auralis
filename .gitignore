@@ -1,0 +1,9 @@
+/target
+dist/
+crates/jbl-desktop/gen/
+*.pdb
+*.log
+*.old
+*.new
+saved_devices.json
+node_modules/

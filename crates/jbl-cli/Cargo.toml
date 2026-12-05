@@ -1,0 +1,15 @@
+[package]
+name = "jbl-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "jbl-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+jbl-core = { path = "../jbl-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
