@@ -1,0 +1,14 @@
+{
+  "x64": {
+    "version": "1.1.2",
+    "build": 4,
+    "target": "Windows x64 Nativo",
+    "releaseDate": "2026-12-05",
+    "changelog": [
+      "Sistema de upgrade unificado no padrão do Arduino Turbo IDE (version.json com odômetro + build)",
+      "Download do instalador comprimido Auralis_Setup_x64.exe (~5,7 MB) com execução silenciosa /UPDATE /AUTO_RESTART",
+      "Atualização automática do DisplayVersion no Painel de Controle do Windows e atalhos sem janelas pretas de CMD",
+      "Fallback direto sem cota de API GitHub (imune a HTTP 403 Forbidden em redes CGNAT) + verificação SHA-256"
+    ]
+  }
+}

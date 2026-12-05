@@ -29,7 +29,8 @@ const state = {
   eqDraft5: [0, 0, 0, 0, 0],
   eqDraft7: [0, 0, 0, 0, 0, 0, 0],
   eqActiveCategory: null,
-  appVersion: "1.1.0",
+  appVersion: "1.1.2",
+  appBuild: 4,
   updateInfo: null,
   updateDownloading: false,
   updateReady: false,
@@ -1059,27 +1060,48 @@ function openUpdateModal(info) {
   state.updateInfo = info;
   updateTopbarBadge();
 
-  document.getElementById("updateVersionBadge").textContent = `v${info.current_version} → v${info.latest_version}`;
-  document.getElementById("updateModalTitle").textContent = `Auralis v${info.latest_version} disponível`;
-  const sizeStr = info.size_bytes ? ` • ${fmtMb(info.size_bytes)}` : "";
-  document.getElementById("updateModalSub").textContent = `GitHub Releases (${info.tag_name})${sizeStr}`;
-  document.getElementById("updateNotesBox").textContent =
-    (info.release_notes && info.release_notes.trim()) ||
-    "Nova versão compilada via GitHub Actions com melhorias e correções.";
-
+  const available = Boolean(info.update_available);
+  const badge = document.getElementById("updateVersionBadge");
+  const title = document.getElementById("updateModalTitle");
+  const sub = document.getElementById("updateModalSub");
+  const notes = document.getElementById("updateNotesBox");
   const dlBtn = document.getElementById("updateDownloadBtn");
   const rsBtn = document.getElementById("updateRestartBtn");
+  const recheckBtn = document.getElementById("updateRecheckBtn");
+  const laterBtn = document.getElementById("updateLaterBtn");
   const progWrap = document.getElementById("updateProgressWrap");
 
-  if (state.updateReady) {
-    dlBtn.classList.add("hidden");
-    rsBtn.classList.remove("hidden");
-    progWrap.classList.remove("hidden");
+  if (available) {
+    badge.textContent = `v${info.current_version} (Build #${info.current_build || state.appBuild}) → v${info.latest_version}`;
+    title.textContent = `Auralis v${info.latest_version} disponível`;
+    const sizeStr = info.size_bytes ? ` • ${fmtMb(info.size_bytes)}` : "";
+    sub.textContent = `Instalador oficial (${info.installer_name || "Auralis_Setup_x64.exe"})${sizeStr}`;
+    notes.textContent =
+      (info.release_notes && info.release_notes.trim()) ||
+      "Nova versão disponível no GitHub Releases. A atualização é aplicada automaticamente via /UPDATE /AUTO_RESTART.";
+    recheckBtn.classList.add("hidden");
+    laterBtn.textContent = state.updateReady ? "Instalar Depois" : "Lembrar Mais Tarde";
+    if (state.updateReady) {
+      dlBtn.classList.add("hidden");
+      rsBtn.classList.remove("hidden");
+      progWrap.classList.remove("hidden");
+    } else {
+      dlBtn.classList.remove("hidden");
+      dlBtn.disabled = state.updateDownloading;
+      dlBtn.textContent = state.updateDownloading ? "Baixando..." : "Baixar Atualização";
+      rsBtn.classList.add("hidden");
+      if (!state.updateDownloading) progWrap.classList.add("hidden");
+    }
   } else {
-    dlBtn.classList.remove("hidden");
-    dlBtn.disabled = state.updateDownloading;
+    badge.textContent = `v${info.current_version} • Build #${info.current_build || state.appBuild}`;
+    title.textContent = "Auralis está atualizado";
+    sub.textContent = "GitHub Releases • ArthurA32/auralis";
+    notes.textContent = `Você já está utilizando a versão mais recente (v${info.current_version}).\n\nQuando uma nova versão for publicada no GitHub, o Auralis baixará o instalador oficial (Auralis_Setup_x64.exe) e aplicará o upgrade silenciosamente com reinício automático (/UPDATE /AUTO_RESTART).`;
+    dlBtn.classList.add("hidden");
     rsBtn.classList.add("hidden");
-    if (!state.updateDownloading) progWrap.classList.add("hidden");
+    progWrap.classList.add("hidden");
+    recheckBtn.classList.remove("hidden");
+    laterBtn.textContent = "Entendido";
   }
 
   document.getElementById("updateModal").classList.remove("hidden");
@@ -1090,28 +1112,34 @@ function closeUpdateModal() {
   document.getElementById("updateModal").classList.add("hidden");
 }
 
-document.getElementById("updateCheckBtn").addEventListener("click", async () => {
-  if (state.updateInfo && state.updateInfo.update_available) {
-    openUpdateModal(state.updateInfo);
-    return;
-  }
+async function runUpdateCheck(openWhenCurrent = true) {
   showToast("Verificando atualizações no GitHub...");
   try {
     const res = await invoke("check_for_updates");
     state.appVersion = res.current_version || state.appVersion;
-    if (res.update_available) {
+    state.appBuild = res.current_build || state.appBuild;
+    state.updateInfo = res;
+    updateTopbarBadge();
+    if (res.update_available || openWhenCurrent) {
       openUpdateModal(res);
     } else {
-      state.updateInfo = res;
-      updateTopbarBadge();
       showToast(`Auralis v${res.current_version} já está na versão mais recente`);
     }
     await fetchSnapshot();
   } catch (e) {
     showToast(`Erro ao verificar atualizações: ${e}`, true);
   }
+}
+
+document.getElementById("updateCheckBtn").addEventListener("click", async () => {
+  if (state.updateInfo && state.updateInfo.update_available) {
+    openUpdateModal(state.updateInfo);
+    return;
+  }
+  await runUpdateCheck(true);
 });
 
+document.getElementById("updateRecheckBtn").addEventListener("click", () => runUpdateCheck(true));
 document.getElementById("closeUpdateModalBtn").addEventListener("click", closeUpdateModal);
 document.getElementById("updateLaterBtn").addEventListener("click", closeUpdateModal);
 
@@ -1124,26 +1152,29 @@ document.getElementById("updateDownloadBtn").addEventListener("click", async () 
   const rsBtn = document.getElementById("updateRestartBtn");
   const progWrap = document.getElementById("updateProgressWrap");
   dlBtn.disabled = true;
-  dlBtn.textContent = "Baixando...";
+  dlBtn.textContent = "Baixando instalador...";
   progWrap.classList.remove("hidden");
-  document.getElementById("updateProgressStage").textContent = "Baixando Auralis.exe...";
+  document.getElementById("updateProgressStage").textContent = "Baixando Auralis_Setup_x64.exe...";
   document.getElementById("updateProgressPct").textContent = "0%";
   document.getElementById("updateProgressFill").style.width = "0%";
+  document.getElementById("updateProgressFill").className = "mini-bar-fill";
   document.getElementById("updateProgressBytes").textContent = "Conectando ao GitHub...";
 
   try {
     const sha = await invoke("download_update", {
+      version: state.updateInfo.latest_version,
       downloadUrl: state.updateInfo.download_url,
       sha256Url: state.updateInfo.sha256_url || null,
     });
     state.updateReady = true;
-    document.getElementById("updateProgressStage").textContent = `Verificado via SHA-256 (${sha.slice(0, 12)}...)`;
+    document.getElementById("updateProgressStage").textContent = `Instalador pronto e verificado via SHA-256 (${sha.slice(0, 12)}...)`;
     document.getElementById("updateProgressPct").textContent = "100%";
     document.getElementById("updateProgressFill").style.width = "100%";
     document.getElementById("updateProgressFill").className = "mini-bar-fill good";
+    document.getElementById("updateLaterBtn").textContent = "Instalar Depois";
     dlBtn.classList.add("hidden");
     rsBtn.classList.remove("hidden");
-    showToast("Atualização pronta! Clique em Instalar e Reiniciar.");
+    showToast("Instalador pronto! Clique em Instalar e Reiniciar Agora.");
   } catch (e) {
     dlBtn.disabled = false;
     dlBtn.textContent = "Tentar novamente";
@@ -1157,13 +1188,13 @@ document.getElementById("updateDownloadBtn").addEventListener("click", async () 
 document.getElementById("updateRestartBtn").addEventListener("click", async () => {
   const rsBtn = document.getElementById("updateRestartBtn");
   rsBtn.disabled = true;
-  rsBtn.textContent = "Reiniciando Auralis...";
+  rsBtn.textContent = "Iniciando instalador (/UPDATE)...";
   try {
     await invoke("apply_update_and_restart");
   } catch (e) {
     rsBtn.disabled = false;
     rsBtn.textContent = "Instalar e Reiniciar Agora";
-    showToast(`Erro ao instalar atualização: ${e}`, true);
+    showToast(`Erro ao disparar instalador: ${e}`, true);
   }
 });
 
@@ -1182,19 +1213,24 @@ listen("update-progress", (ev) => {
   document.getElementById("updateProgressPct").textContent = `${pct}%`;
   document.getElementById("updateProgressFill").style.width = `${pct}%`;
   if (p.stage === "verifying") {
-    document.getElementById("updateProgressStage").textContent = "Validando integridade SHA-256...";
+    document.getElementById("updateProgressStage").textContent = "Validando assinatura SHA-256 do instalador...";
   } else if (p.stage === "ready") {
-    document.getElementById("updateProgressStage").textContent = "Download concluído e verificado!";
+    document.getElementById("updateProgressStage").textContent = "Instalador pronto! Deseja atualizar agora?";
   } else {
-    document.getElementById("updateProgressStage").textContent = "Baixando Auralis.exe...";
+    document.getElementById("updateProgressStage").textContent = "Baixando Auralis_Setup_x64.exe...";
   }
   const totalTxt = p.total_bytes ? ` / ${fmtMb(p.total_bytes)}` : "";
   document.getElementById("updateProgressBytes").textContent = `${fmtMb(p.downloaded_bytes)}${totalTxt}`;
 });
 
 invoke("get_app_version")
-  .then((v) => {
-    state.appVersion = v || "1.1.0";
+  .then((info) => {
+    if (info && info.version) {
+      state.appVersion = info.version;
+      state.appBuild = info.build || state.appBuild;
+    } else if (typeof info === "string") {
+      state.appVersion = info;
+    }
     updateTopbarBadge();
   })
   .catch(() => {});

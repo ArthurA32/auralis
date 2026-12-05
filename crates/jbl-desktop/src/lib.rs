@@ -1464,8 +1464,8 @@ async fn restore_dismissed_speakers(
 }
 
 #[tauri::command]
-fn get_app_version() -> String {
-    updater::CURRENT_VERSION.to_string()
+fn get_app_version() -> updater::AppVersionInfo {
+    updater::get_app_version_info()
 }
 
 #[tauri::command]
@@ -1500,12 +1500,18 @@ async fn check_for_updates(state: State<'_, AppState>) -> Result<updater::Update
 async fn download_update(
     app: AppHandle,
     state: State<'_, AppState>,
+    version: String,
     download_url: String,
     sha256_url: Option<String>,
 ) -> Result<String, String> {
-    state.push_log("INFO", "UPDATE", "Iniciando download da atualização via GitHub Releases...");
+    state.push_log(
+        "INFO",
+        "UPDATE",
+        format!("Baixando instalador oficial Auralis v{version} via GitHub Releases..."),
+    );
     let app_emit = app.clone();
-    let (staged, sha) = updater::download_and_verify_update(
+    let (installer_path, sha) = updater::download_installer_update(
+        &version,
         &download_url,
         sha256_url.as_deref(),
         move |ev| {
@@ -1519,12 +1525,15 @@ async fn download_update(
     })?;
 
     if let Ok(mut guard) = state.staged_update.lock() {
-        *guard = Some(staged);
+        *guard = Some(installer_path);
     }
     state.push_log(
         "INFO",
         "UPDATE",
-        format!("Atualização baixada e verificada (SHA-256 {}...)", &sha[..12]),
+        format!(
+            "Instalador baixado em %TEMP% e verificado via SHA-256 ({}...)",
+            &sha[..12]
+        ),
     );
     Ok(sha)
 }
@@ -1534,14 +1543,14 @@ async fn apply_update_and_restart(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let staged = state
+    let installer_path = state
         .staged_update
         .lock()
         .ok()
         .and_then(|mut g| g.take())
-        .ok_or_else(|| "Nenhuma atualização baixada pronta para instalar.".to_string())?;
+        .ok_or_else(|| "Nenhum instalador de atualização pronto em %TEMP%.".to_string())?;
 
-    // Fecha scanner e sessao BLE com segurança antes de trocar o executável
+    // Fecha scanner e sessão BLE com segurança antes de disparar o instalador (/UPDATE /AUTO_RESTART)
     if let Ok(mut sc) = state.scanner.lock() {
         if let Some(s) = sc.take() {
             s.stop();
@@ -1554,7 +1563,12 @@ async fn apply_update_and_restart(
         }
     }
 
-    updater::apply_staged_update_and_spawn(&staged)?;
+    state.push_log(
+        "INFO",
+        "UPDATE",
+        "Disparando instalador silencioso (/UPDATE /AUTO_RESTART) e encerrando Auralis...",
+    );
+    updater::spawn_installer_update(&installer_path)?;
     state.quitting.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())

@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.1-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.1" />
+    <img src="https://img.shields.io/badge/Release-v1.1.2-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.2" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64" />
@@ -62,9 +62,9 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo
 
 Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
-👉 **[Baixar Auralis v1.1.1 Oficial (Instalador + Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.1.2 Oficial (Instalador + Portátil)](https://github.com/ArthurA32/auralis/releases/latest)**
 
-- **Instalador Windows (`Auralis_Setup_v1.1.1_x64.exe` — Recomendado):**
+- **Instalador Windows (`Auralis_Setup_x64.exe` — ~5,7 MB — Recomendado):**
   - Instala em `%LOCALAPPDATA%\Auralis` (sem pedir permissão de Administrador / UAC);
   - Opção pronta para **iniciar automaticamente com o Windows minimizado na bandeja**;
   - Cria atalhos no Menu Iniciar e Área de Trabalho com desinstalador limpo.
@@ -99,11 +99,11 @@ Todo o protocolo wire-level do **Auralis** foi validado empiricamente em bancada
 
 ## 🌟 Funcionalidades & Engenharia de Destaque
 
-### 1. 🔄 Auto-Updater Nativo via GitHub Releases (com SHA-256)
-- **Verificação silenciosa** 3 segundos após abrir o app (ou sob demanda clicando na versão no topo) consultando a API pública do GitHub (`/repos/ArthurA32/auralis/releases/latest`).
-- **Streaming com barra de progresso em tempo real** (MB transferidos + porcentagem).
-- **Verificação criptográfica SHA-256** contra `Auralis.exe.sha256` antes de tocar no executável.
-- **Auto-substituição atômica em NTFS** (`Auralis.exe` → `.old`, `.new` → `Auralis.exe`) com fechamento limpo do Bluetooth e reinício automático em ~2 segundos — **sem instalador pesado e sem janela preta de CMD**.
+### 1. 🔄 Auto-Updater Nativo via GitHub Releases (Padrão Arduino Turbo IDE)
+- **Controle de versão unificado (`version.json`):** regra do odômetro decimal de 3 casas + número de Build sequencial sincronizado com `Cargo.toml` e `tauri.conf.json`.
+- **Verificação silenciosa e imune a HTTP 403:** consulta `api.github.com/repos/ArthurA32/auralis/releases/latest` com fallback automático via redirect direto (`github.com/.../releases/latest` → `302`) para nunca sofrer rate-limit em redes CGNAT.
+- **Download do instalador comprimido (`Auralis_Setup_x64.exe`, ~5,7 MB):** streaming em `%TEMP%` com barra de progresso em tempo real (MB + %) e **validação criptográfica SHA-256**.
+- **Upgrade silencioso em 1 clique (`/UPDATE /AUTO_RESTART`):** ao clicar em *Instalar e Reiniciar Agora*, fecha o Bluetooth com segurança, pula todas as telas do wizard NSIS, atualiza os arquivos + versão no Painel de Controle do Windows **sem nenhuma janela preta de CMD** e reabre o Auralis atualizado automaticamente.
 
 ### 2. 🎛️ Equalizador Multi-Motor com Curva de Resposta SVG
 - **Mesa vertical estilo estúdio** com curva Bezier SVG desenhada em tempo real conforme você ajusta cada faixa.
@@ -182,7 +182,7 @@ Encontrou algum problema ou quer sugerir suporte a outro modelo de caixa?
 
 - **Criador & Idealizador:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))**
 - **Engenharia & Automação:** **Antigravity**
-- **Versão Vigente:** **v1.1.1 Oficial** (Instalador Windows x64 + Portátil)
+- **Versão Vigente:** **v1.1.2 Oficial (Build #4)** (Instalador Windows x64 + Portátil)
 - **Distribuição:** **100% Gratuito** para a comunidade.
 
 > **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL.

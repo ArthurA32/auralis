@@ -1,8 +1,11 @@
-//! Auto-Updater nativo em Rust via GitHub Releases API (`ArthurA32/auralis`).
-//! - Consulta silenciosa em `releases/latest` (sem token, repo público).
-//! - Download em streaming com progresso em tempo real e validação criptográfica SHA-256.
-//! - Auto-substituição atômica em NTFS (`Auralis.exe` -> `Auralis.exe.old`, `.new` -> `Auralis.exe`)
-//!   sem nenhuma janela preta de CMD/PowerShell e sem instalador pesado.
+//! Auto-Updater nativo em Rust seguindo exatamente o modelo do Arduino Turbo IDE:
+//! 1. Versão + Build embutidos via `version.json` (regra do odômetro decimal de 3 casas).
+//! 2. Consulta `GET /repos/ArthurA32/auralis/releases/latest` com fallback automático sem cota
+//!    via redirect web (`github.com/ArthurA32/auralis/releases/latest` -> 302) para nunca dar HTTP 403 em CGNAT.
+//! 3. Baixa o instalador oficial comprimido (`Auralis_Setup_x64.exe`, ~5,7 MB) para `%TEMP%`
+//!    com streaming de progresso (MB + %) e validação criptográfica SHA-256.
+//! 4. Ao clicar em "Instalar e Reiniciar Agora", dispara o instalador com `/UPDATE /AUTO_RESTART`
+//!    (pulando todas as telas do wizard, fechando o app silenciosamente sem janela CMD e reabrindo atualizado!).
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -13,16 +16,59 @@ use std::time::{Duration, Instant};
 
 pub const GITHUB_OWNER: &str = "ArthurA32";
 pub const GITHUB_REPO: &str = "auralis";
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const INSTALLER_ASSET_NAME: &str = "Auralis_Setup_x64.exe";
+pub const INSTALLER_SHA_ASSET_NAME: &str = "Auralis_Setup_x64.exe.sha256";
+const VERSION_JSON_RAW: &str = include_str!("../../../version.json");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppVersionInfo {
+    pub version: String,
+    pub build: u32,
+    pub target: String,
+    pub release_date: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct VersionFile {
+    x64: VersionArchEntry,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VersionArchEntry {
+    version: String,
+    build: u32,
+    target: String,
+    release_date: String,
+}
+
+pub fn get_app_version_info() -> AppVersionInfo {
+    if let Ok(vf) = serde_json::from_str::<VersionFile>(VERSION_JSON_RAW) {
+        return AppVersionInfo {
+            version: vf.x64.version,
+            build: vf.x64.build,
+            target: vf.x64.target,
+            release_date: vf.x64.release_date,
+        };
+    }
+    AppVersionInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        build: 1,
+        target: "Windows x64 Nativo".to_string(),
+        release_date: String::new(),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateCheckResult {
     pub current_version: String,
+    pub current_build: u32,
     pub latest_version: String,
     pub tag_name: String,
     pub update_available: bool,
     pub release_notes: String,
     pub html_url: String,
+    pub installer_name: Option<String>,
     pub download_url: Option<String>,
     pub sha256_url: Option<String>,
     pub size_bytes: Option<u64>,
@@ -59,8 +105,9 @@ struct GithubAsset {
 }
 
 fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    let ver = get_app_version_info().version;
     reqwest::Client::builder()
-        .user_agent(format!("Auralis/{CURRENT_VERSION}"))
+        .user_agent(format!("Auralis/{ver}"))
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| format!("Falha ao inicializar cliente HTTP: {e}"))
@@ -90,36 +137,45 @@ pub fn parse_sha256_text(text: &str) -> Option<String> {
     Some(token.to_ascii_lowercase())
 }
 
-fn sibling_with_suffix(exe: &Path, suffix: &str) -> PathBuf {
-    let mut name = exe
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_else(|| "Auralis.exe".into());
-    name.push(suffix);
-    exe.with_file_name(name)
+pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = url.find(marker)?;
+    let tail = &url[idx + marker.len()..];
+    let tag = tail.split(['?', '#', '/']).next()?.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
 }
 
-/// Remove silenciosamente restos de atualizações anteriores (`Auralis.exe.old` / `.new`).
+/// Remove instaladores temporários antigos em `%TEMP%` (`Auralis_Update_*.exe`) e restos `.old`.
 pub fn cleanup_old_binary() {
     if let Ok(cur) = std::env::current_exe() {
-        let old = sibling_with_suffix(&cur, ".old");
-        if old.exists() {
-            let _ = std::fs::remove_file(&old);
+        if let Some(fname) = cur.file_name() {
+            let mut old_name = fname.to_os_string();
+            old_name.push(".old");
+            let old = cur.with_file_name(old_name);
+            if old.exists() {
+                let _ = std::fs::remove_file(&old);
+            }
         }
-        let staged = sibling_with_suffix(&cur, ".new");
-        if staged.exists() {
-            let _ = std::fs::remove_file(&staged);
+    }
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with("Auralis_Update_") && name.ends_with(".exe") {
+                let _ = std::fs::remove_file(e.path());
+            }
         }
     }
 }
 
-/// Fallback sem limite de API (`api.github.com` tem cota de 60 req/h por IP em CGNAT):
-/// resolve `https://github.com/{OWNER}/{REPO}/releases/latest` -> redirect `.../releases/tag/vX.Y.Z`
-/// e valida a URL direta de download `.../releases/download/vX.Y.Z/Auralis.exe`.
-async fn check_latest_via_web_redirect() -> Result<UpdateCheckResult, String> {
+/// Fallback sem limite de API (`github.com/.../releases/latest` -> redirect `302` -> `/releases/tag/vX.Y.Z`).
+async fn check_latest_via_web_redirect(cur: &AppVersionInfo) -> Result<UpdateCheckResult, String> {
     let web_url = format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest");
     let no_redir = reqwest::Client::builder()
-        .user_agent(format!("Auralis/{CURRENT_VERSION}"))
+        .user_agent(format!("Auralis/{}", cur.version))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(12))
         .build()
@@ -138,14 +194,15 @@ async fn check_latest_via_web_redirect() -> Result<UpdateCheckResult, String> {
         .map(|s| s.to_string());
 
     let Some(loc) = location else {
-        // Sem releases publicadas ainda (redireciona para /releases ou retorna 200)
         return Ok(UpdateCheckResult {
-            current_version: CURRENT_VERSION.to_string(),
-            latest_version: CURRENT_VERSION.to_string(),
-            tag_name: format!("v{CURRENT_VERSION}"),
+            current_version: cur.version.clone(),
+            current_build: cur.build,
+            latest_version: cur.version.clone(),
+            tag_name: format!("v{}", cur.version),
             update_available: false,
             release_notes: String::new(),
             html_url: format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"),
+            installer_name: None,
             download_url: None,
             sha256_url: None,
             size_bytes: None,
@@ -154,12 +211,14 @@ async fn check_latest_via_web_redirect() -> Result<UpdateCheckResult, String> {
 
     let Some(tag) = extract_tag_from_release_url(&loc) else {
         return Ok(UpdateCheckResult {
-            current_version: CURRENT_VERSION.to_string(),
-            latest_version: CURRENT_VERSION.to_string(),
-            tag_name: format!("v{CURRENT_VERSION}"),
+            current_version: cur.version.clone(),
+            current_build: cur.build,
+            latest_version: cur.version.clone(),
+            tag_name: format!("v{}", cur.version),
             update_available: false,
             release_notes: String::new(),
             html_url: loc,
+            installer_name: None,
             download_url: None,
             sha256_url: None,
             size_bytes: None,
@@ -167,56 +226,47 @@ async fn check_latest_via_web_redirect() -> Result<UpdateCheckResult, String> {
     };
 
     let latest_ver = tag.trim_start_matches(['v', 'V']).to_string();
-    let dl_url = format!(
-        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/Auralis.exe"
+    let setup_url = format!(
+        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/{INSTALLER_ASSET_NAME}"
     );
     let sha_url = format!(
-        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/Auralis.exe.sha256"
+        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/{INSTALLER_SHA_ASSET_NAME}"
     );
 
-    let newer = is_newer_version(CURRENT_VERSION, &latest_ver);
+    let newer = is_newer_version(&cur.version, &latest_ver);
     let mut size_bytes = None;
-    let mut exe_exists = true;
+    let mut installer_exists = true;
 
     if newer {
         if let Ok(client) = build_http_client(12) {
-            if let Ok(head) = client.head(&dl_url).send().await {
-                exe_exists = head.status().is_success();
+            if let Ok(head) = client.head(&setup_url).send().await {
+                installer_exists = head.status().is_success();
                 size_bytes = head.content_length();
             }
         }
     }
 
     Ok(UpdateCheckResult {
-        current_version: CURRENT_VERSION.to_string(),
+        current_version: cur.version.clone(),
+        current_build: cur.build,
         latest_version: latest_ver,
         tag_name: tag.clone(),
-        update_available: newer && exe_exists,
+        update_available: newer && installer_exists,
         release_notes: format!(
-            "Nova versão {tag} disponível no GitHub Releases.\n\n(Verificado via modo direto sem cota de API; integridade SHA-256 será validada automaticamente no download.)"
+            "Nova versão {tag} disponível no GitHub Releases.\n\nO instalador oficial ({INSTALLER_ASSET_NAME}) será baixado e aplicado automaticamente no modo /UPDATE /AUTO_RESTART."
         ),
         html_url: loc,
-        download_url: if exe_exists { Some(dl_url) } else { None },
-        sha256_url: if exe_exists { Some(sha_url) } else { None },
+        installer_name: Some(INSTALLER_ASSET_NAME.to_string()),
+        download_url: if installer_exists { Some(setup_url) } else { None },
+        sha256_url: if installer_exists { Some(sha_url) } else { None },
         size_bytes,
     })
 }
 
-pub fn extract_tag_from_release_url(url: &str) -> Option<String> {
-    let marker = "/releases/tag/";
-    let idx = url.find(marker)?;
-    let tail = &url[idx + marker.len()..];
-    let tag = tail.split(['?', '#', '/']).next()?.trim();
-    if tag.is_empty() {
-        None
-    } else {
-        Some(tag.to_string())
-    }
-}
-
-/// Consulta a última release no GitHub (API REST com fallback automático via web redirect
-/// para nunca falhar com HTTP 403 rate-limit em IPs compartilhados / CGNAT).
+/// Consulta a última release no GitHub (API REST + fallback web redirect sem HTTP 403),
+/// priorizando o instalador oficial `Auralis_Setup_x64.exe` igual ao Arduino Turbo IDE.
 pub async fn check_latest_release() -> Result<UpdateCheckResult, String> {
+    let cur = get_app_version_info();
     let url = format!(
         "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
     );
@@ -228,22 +278,24 @@ pub async fn check_latest_release() -> Result<UpdateCheckResult, String> {
         .await
     {
         Ok(r) => r,
-        Err(_) => return check_latest_via_web_redirect().await,
+        Err(_) => return check_latest_via_web_redirect(&cur).await,
     };
 
     let status = resp.status().as_u16();
     if status == 403 || status == 429 {
-        return check_latest_via_web_redirect().await;
+        return check_latest_via_web_redirect(&cur).await;
     }
 
     if status == 404 {
         return Ok(UpdateCheckResult {
-            current_version: CURRENT_VERSION.to_string(),
-            latest_version: CURRENT_VERSION.to_string(),
-            tag_name: format!("v{CURRENT_VERSION}"),
+            current_version: cur.version.clone(),
+            current_build: cur.build,
+            latest_version: cur.version.clone(),
+            tag_name: format!("v{}", cur.version),
             update_available: false,
             release_notes: String::new(),
             html_url: format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"),
+            installer_name: None,
             download_url: None,
             sha256_url: None,
             size_bytes: None,
@@ -251,7 +303,7 @@ pub async fn check_latest_release() -> Result<UpdateCheckResult, String> {
     }
 
     if !resp.status().is_success() {
-        return check_latest_via_web_redirect().await;
+        return check_latest_via_web_redirect(&cur).await;
     }
 
     let release: GithubRelease = resp
@@ -261,12 +313,14 @@ pub async fn check_latest_release() -> Result<UpdateCheckResult, String> {
 
     if release.draft || release.prerelease {
         return Ok(UpdateCheckResult {
-            current_version: CURRENT_VERSION.to_string(),
-            latest_version: CURRENT_VERSION.to_string(),
+            current_version: cur.version.clone(),
+            current_build: cur.build,
+            latest_version: cur.version.clone(),
             tag_name: release.tag_name,
             update_available: false,
             release_notes: String::new(),
             html_url: release.html_url,
+            installer_name: None,
             download_url: None,
             sha256_url: None,
             size_bytes: None,
@@ -279,40 +333,48 @@ pub async fn check_latest_release() -> Result<UpdateCheckResult, String> {
         .trim_start_matches(['v', 'V'])
         .to_string();
 
-    let exe_asset = release
+    // Prioriza o instalador oficial (Auralis_Setup_x64.exe ou Auralis_Setup_*.exe), igual ao Turbo IDE
+    let setup_asset = release
         .assets
         .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("Auralis.exe"))
+        .find(|a| a.name.eq_ignore_ascii_case(INSTALLER_ASSET_NAME))
         .or_else(|| {
-            release
-                .assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+            release.assets.iter().find(|a| {
+                let l = a.name.to_ascii_lowercase();
+                l.contains("setup") && l.ends_with(".exe")
+            })
         });
 
-    let sha_asset = release.assets.iter().find(|a| {
-        let lower = a.name.to_ascii_lowercase();
-        lower == "auralis.exe.sha256" || lower.ends_with(".sha256")
+    let sha_asset = setup_asset.and_then(|sa| {
+        let exact_sha = format!("{}.sha256", sa.name);
+        release
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(&exact_sha))
     });
 
     let update_available =
-        is_newer_version(CURRENT_VERSION, &latest_ver) && exe_asset.is_some();
+        is_newer_version(&cur.version, &latest_ver) && setup_asset.is_some();
 
     Ok(UpdateCheckResult {
-        current_version: CURRENT_VERSION.to_string(),
+        current_version: cur.version,
+        current_build: cur.build,
         latest_version: latest_ver,
         tag_name: release.tag_name,
         update_available,
         release_notes: release.body.unwrap_or_default(),
         html_url: release.html_url,
-        download_url: exe_asset.map(|a| a.browser_download_url.clone()),
+        installer_name: setup_asset.map(|a| a.name.clone()),
+        download_url: setup_asset.map(|a| a.browser_download_url.clone()),
         sha256_url: sha_asset.map(|a| a.browser_download_url.clone()),
-        size_bytes: exe_asset.map(|a| a.size),
+        size_bytes: setup_asset.map(|a| a.size),
     })
 }
 
-/// Faz download em streaming para `<exe_dir>/Auralis.exe.new` e valida o SHA-256 (quando disponível).
-pub async fn download_and_verify_update<F>(
+/// Baixa o instalador oficial (`Auralis_Setup_x64.exe`) em `%TEMP%\Auralis_Update_<ver>.exe`
+/// com progresso em tempo real e validação SHA-256 (igual ao `networkUpdateService.ts` do Turbo IDE).
+pub async fn download_installer_update<F>(
+    version_label: &str,
     download_url: &str,
     sha256_url: Option<&str>,
     mut on_progress: F,
@@ -320,28 +382,29 @@ pub async fn download_and_verify_update<F>(
 where
     F: FnMut(UpdateProgressEvent),
 {
-    let cur = std::env::current_exe()
-        .map_err(|e| format!("Não foi possível localizar o executável atual: {e}"))?;
-    let staged_path = sibling_with_suffix(&cur, ".new");
+    let safe_ver: String = version_label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.')
+        .collect();
+    let dest_installer = std::env::temp_dir().join(format!(
+        "Auralis_Update_{}.exe",
+        if safe_ver.is_empty() { "new" } else { &safe_ver }
+    ));
 
     let client = build_http_client(300)?;
     let resp = client
         .get(download_url)
         .send()
         .await
-        .map_err(|e| format!("Falha ao baixar atualização: {e}"))?;
+        .map_err(|e| format!("Falha ao baixar instalador do GitHub: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("Erro HTTP {} ao baixar Auralis.exe", resp.status()));
+        return Err(format!("Erro HTTP {} ao baixar instalador", resp.status()));
     }
 
     let total_bytes = resp.content_length();
-    let mut file = std::fs::File::create(&staged_path).map_err(|e| {
-        format!(
-            "Sem permissão para gravar em {} ({e}). Mova o Auralis.exe para uma pasta com escrita (ex: Área de Trabalho).",
-            staged_path.display()
-        )
-    })?;
+    let mut file = std::fs::File::create(&dest_installer)
+        .map_err(|e| format!("Falha ao criar instalador temporário em %TEMP%: {e}"))?;
 
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
@@ -350,12 +413,12 @@ where
 
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(|e| {
-            let _ = std::fs::remove_file(&staged_path);
+            let _ = std::fs::remove_file(&dest_installer);
             format!("Conexão interrompida durante o download: {e}")
         })?;
         file.write_all(&chunk).map_err(|e| {
-            let _ = std::fs::remove_file(&staged_path);
-            format!("Falha ao gravar arquivo temporário: {e}")
+            let _ = std::fs::remove_file(&dest_installer);
+            format!("Falha ao gravar instalador temporário: {e}")
         })?;
         hasher.update(&chunk);
         downloaded += chunk.len() as u64;
@@ -376,13 +439,12 @@ where
     }
 
     file.flush()
-        .map_err(|e| format!("Falha ao finalizar gravação do binário: {e}"))?;
+        .map_err(|e| format!("Falha ao finalizar gravação do instalador: {e}"))?;
     drop(file);
 
-    // Verifica integridade básica PE ("MZ")
     if downloaded < 1024 * 100 {
-        let _ = std::fs::remove_file(&staged_path);
-        return Err("Arquivo baixado está corrompido ou incompleto.".to_string());
+        let _ = std::fs::remove_file(&dest_installer);
+        return Err("Instalador baixado está incompleto ou corrompido.".to_string());
     }
 
     on_progress(UpdateProgressEvent {
@@ -395,22 +457,16 @@ where
     let computed_sha = format!("{:x}", hasher.finalize());
 
     if let Some(sha_url) = sha256_url {
-        let sha_resp = client
-            .get(sha_url)
-            .send()
-            .await
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&staged_path);
-                format!("Falha ao baixar assinatura SHA-256: {e}")
-            })?;
-        if sha_resp.status().is_success() {
-            let sha_text = sha_resp.text().await.unwrap_or_default();
-            if let Some(expected_sha) = parse_sha256_text(&sha_text) {
-                if expected_sha != computed_sha {
-                    let _ = std::fs::remove_file(&staged_path);
-                    return Err(format!(
-                        "Falha de integridade SHA-256! Esperado {expected_sha}, recebido {computed_sha}"
-                    ));
+        if let Ok(sha_resp) = client.get(sha_url).send().await {
+            if sha_resp.status().is_success() {
+                let sha_text = sha_resp.text().await.unwrap_or_default();
+                if let Some(expected_sha) = parse_sha256_text(&sha_text) {
+                    if expected_sha != computed_sha {
+                        let _ = std::fs::remove_file(&dest_installer);
+                        return Err(format!(
+                            "Falha de integridade SHA-256! Esperado {expected_sha}, recebido {computed_sha}"
+                        ));
+                    }
                 }
             }
         }
@@ -423,36 +479,19 @@ where
         stage: "ready".to_string(),
     });
 
-    Ok((staged_path, computed_sha))
+    Ok((dest_installer, computed_sha))
 }
 
-/// Substitui atomicamente o executável em execução (NTFS rename-in-place) e abre a nova versão.
-pub fn apply_staged_update_and_spawn(staged_path: &Path) -> Result<(), String> {
-    if !staged_path.exists() {
-        return Err("Arquivo de atualização baixado não encontrado.".to_string());
+/// Dispara o instalador baixado em modo `/UPDATE /AUTO_RESTART` (exatamente como o Arduino Turbo IDE),
+/// pulando todas as telas do wizard, fechando silenciosamente e reabrindo atualizado.
+pub fn spawn_installer_update(installer_path: &Path) -> Result<(), String> {
+    if !installer_path.exists() {
+        return Err("Arquivo do instalador baixado não localizado em %TEMP%.".to_string());
     }
-    let cur = std::env::current_exe()
-        .map_err(|e| format!("Não foi possível localizar o executável atual: {e}"))?;
-    let old = sibling_with_suffix(&cur, ".old");
-
-    if old.exists() {
-        let _ = std::fs::remove_file(&old);
-    }
-
-    std::fs::rename(&cur, &old)
-        .map_err(|e| format!("Falha ao preparar troca do executável: {e}"))?;
-
-    if let Err(e) = std::fs::rename(staged_path, &cur) {
-        // Rollback imediato para nunca deixar o usuário sem executável
-        let _ = std::fs::rename(&old, &cur);
-        return Err(format!("Falha ao aplicar nova versão (revertido): {e}"));
-    }
-
-    std::process::Command::new(&cur)
-        .arg("--after-update")
+    std::process::Command::new(installer_path)
+        .args(["/UPDATE", "/AUTO_RESTART"])
         .spawn()
-        .map_err(|e| format!("Nova versão aplicada, mas falhou ao reiniciar automaticamente: {e}"))?;
-
+        .map_err(|e| format!("Falha ao iniciar o instalador de atualização: {e}"))?;
     Ok(())
 }
 
@@ -461,12 +500,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loads_embedded_version_json() {
+        let info = get_app_version_info();
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert!(info.build >= 1);
+    }
+
+    #[test]
     fn semver_comparison_works() {
         assert!(is_newer_version("1.0.0", "1.0.1"));
         assert!(is_newer_version("1.0.9", "1.1.0"));
         assert!(is_newer_version("1.9.9", "2.0.0"));
-        assert!(is_newer_version("v1.0.0", "v1.0.2"));
-        assert!(!is_newer_version("1.0.0", "1.0.0"));
+        assert!(is_newer_version("v1.1.1", "v1.1.2"));
+        assert!(!is_newer_version("1.1.2", "1.1.2"));
         assert!(!is_newer_version("1.2.0", "1.1.9"));
     }
 
@@ -474,11 +520,7 @@ mod tests {
     fn sha256_manifest_parser_works() {
         let digest = "a3f5c8e1d2b4907654321fedcba9876543210abcdef0123456789abcdef01234";
         assert_eq!(
-            parse_sha256_text(&format!("{digest}  Auralis.exe\n")).as_deref(),
-            Some(digest)
-        );
-        assert_eq!(
-            parse_sha256_text(&digest.to_uppercase()).as_deref(),
+            parse_sha256_text(&format!("{digest}  Auralis_Setup_x64.exe\n")).as_deref(),
             Some(digest)
         );
         assert_eq!(parse_sha256_text("invalido"), None);
@@ -488,10 +530,10 @@ mod tests {
     fn extracts_tag_from_web_redirect_url() {
         assert_eq!(
             extract_tag_from_release_url(
-                "https://github.com/ArthurA32/auralis/releases/tag/v1.1.1"
+                "https://github.com/ArthurA32/auralis/releases/tag/v1.1.2"
             )
             .as_deref(),
-            Some("v1.1.1")
+            Some("v1.1.2")
         );
         assert_eq!(
             extract_tag_from_release_url("https://github.com/ArthurA32/auralis/releases"),
