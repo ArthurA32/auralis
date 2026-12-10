@@ -2,10 +2,11 @@
 //! 1. Versão + Build embutidos via `version.json` (regra do odômetro decimal de 3 casas).
 //! 2. Consulta `GET /repos/ArthurA32/auralis/releases/latest` com fallback automático sem cota
 //!    via redirect web (`github.com/ArthurA32/auralis/releases/latest` -> 302) para nunca dar HTTP 403 em CGNAT.
-//! 3. Baixa o instalador oficial comprimido (`Auralis_Setup_x64.exe`, ~5,7 MB) para `%TEMP%`
-//!    com streaming de progresso (MB + %) e validação criptográfica SHA-256.
+//! 3. Baixa o instalador universal oficial comprimido (`Auralis_Setup_Universal.exe`, x64 + ARM64)
+//!    para `%TEMP%` com streaming de progresso (MB + %) e validação criptográfica SHA-256.
 //! 4. Ao clicar em "Instalar e Reiniciar Agora", dispara o instalador com `/UPDATE /AUTO_RESTART`
-//!    (pulando todas as telas do wizard, fechando o app silenciosamente sem janela CMD e reabrindo atualizado!).
+//!    (pulando todas as telas do wizard, autodetectando x64 vs ARM64, fechando o app silenciosamente
+//!    sem janela CMD e reabrindo atualizado na arquitetura nativa!).
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,9 @@ use std::time::{Duration, Instant};
 
 pub const GITHUB_OWNER: &str = "ArthurA32";
 pub const GITHUB_REPO: &str = "auralis";
-pub const INSTALLER_ASSET_NAME: &str = "Auralis_Setup_x64.exe";
-pub const INSTALLER_SHA_ASSET_NAME: &str = "Auralis_Setup_x64.exe.sha256";
+pub const INSTALLER_ASSET_NAME: &str = "Auralis_Setup_Universal.exe";
+pub const INSTALLER_SHA_ASSET_NAME: &str = "Auralis_Setup_Universal.exe.sha256";
+pub const LEGACY_INSTALLER_ASSET_NAME: &str = "Auralis_Setup_x64.exe";
 const VERSION_JSON_RAW: &str = include_str!("../../../version.json");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +33,8 @@ pub struct AppVersionInfo {
 #[derive(Debug, Deserialize)]
 struct VersionFile {
     x64: VersionArchEntry,
+    #[serde(default)]
+    arm64: Option<VersionArchEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -44,17 +48,27 @@ struct VersionArchEntry {
 
 pub fn get_app_version_info() -> AppVersionInfo {
     if let Ok(vf) = serde_json::from_str::<VersionFile>(VERSION_JSON_RAW) {
+        #[cfg(target_arch = "aarch64")]
+        let entry = vf.arm64.unwrap_or(vf.x64);
+        #[cfg(not(target_arch = "aarch64"))]
+        let entry = vf.x64;
+
         return AppVersionInfo {
-            version: vf.x64.version,
-            build: vf.x64.build,
-            target: vf.x64.target,
-            release_date: vf.x64.release_date,
+            version: entry.version,
+            build: entry.build,
+            target: entry.target,
+            release_date: entry.release_date,
         };
     }
+    #[cfg(target_arch = "aarch64")]
+    let fallback_target = "Windows ARM64 Nativo";
+    #[cfg(not(target_arch = "aarch64"))]
+    let fallback_target = "Windows x64 Nativo";
+
     AppVersionInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         build: 1,
-        target: "Windows x64 Nativo".to_string(),
+        target: fallback_target.to_string(),
         release_date: String::new(),
     }
 }
@@ -226,10 +240,11 @@ async fn check_latest_via_web_redirect(cur: &AppVersionInfo) -> Result<UpdateChe
     };
 
     let latest_ver = tag.trim_start_matches(['v', 'V']).to_string();
-    let setup_url = format!(
+    let mut chosen_name = INSTALLER_ASSET_NAME;
+    let mut setup_url = format!(
         "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/{INSTALLER_ASSET_NAME}"
     );
-    let sha_url = format!(
+    let mut sha_url = format!(
         "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/{INSTALLER_SHA_ASSET_NAME}"
     );
 
@@ -240,8 +255,26 @@ async fn check_latest_via_web_redirect(cur: &AppVersionInfo) -> Result<UpdateChe
     if newer {
         if let Ok(client) = build_http_client(12) {
             if let Ok(head) = client.head(&setup_url).send().await {
-                installer_exists = head.status().is_success();
-                size_bytes = head.content_length();
+                if head.status().is_success() {
+                    installer_exists = true;
+                    size_bytes = head.content_length();
+                } else {
+                    // Fallback para releases legadas que tinham apenas Auralis_Setup_x64.exe
+                    let legacy_url = format!(
+                        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/{LEGACY_INSTALLER_ASSET_NAME}"
+                    );
+                    if let Ok(head2) = client.head(&legacy_url).send().await {
+                        installer_exists = head2.status().is_success();
+                        if installer_exists {
+                            chosen_name = LEGACY_INSTALLER_ASSET_NAME;
+                            setup_url = legacy_url;
+                            sha_url = format!("{setup_url}.sha256");
+                            size_bytes = head2.content_length();
+                        }
+                    } else {
+                        installer_exists = false;
+                    }
+                }
             }
         }
     }
@@ -253,10 +286,10 @@ async fn check_latest_via_web_redirect(cur: &AppVersionInfo) -> Result<UpdateChe
         tag_name: tag.clone(),
         update_available: newer && installer_exists,
         release_notes: format!(
-            "Nova versão {tag} disponível no GitHub Releases.\n\nO instalador oficial ({INSTALLER_ASSET_NAME}) será baixado e aplicado automaticamente no modo /UPDATE /AUTO_RESTART."
+            "Nova versão {tag} disponível no GitHub Releases.\n\nO instalador oficial ({chosen_name}) será baixado e aplicado automaticamente no modo /UPDATE /AUTO_RESTART."
         ),
         html_url: loc,
-        installer_name: Some(INSTALLER_ASSET_NAME.to_string()),
+        installer_name: Some(chosen_name.to_string()),
         download_url: if installer_exists { Some(setup_url) } else { None },
         sha256_url: if installer_exists { Some(sha_url) } else { None },
         size_bytes,
@@ -333,11 +366,17 @@ pub async fn check_latest_release() -> Result<UpdateCheckResult, String> {
         .trim_start_matches(['v', 'V'])
         .to_string();
 
-    // Prioriza o instalador oficial (Auralis_Setup_x64.exe ou Auralis_Setup_*.exe), igual ao Turbo IDE
+    // Prioriza o instalador universal (Auralis_Setup_Universal.exe), com fallback para legado x64 ou *Setup*.exe
     let setup_asset = release
         .assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(INSTALLER_ASSET_NAME))
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(LEGACY_INSTALLER_ASSET_NAME))
+        })
         .or_else(|| {
             release.assets.iter().find(|a| {
                 let l = a.name.to_ascii_lowercase();
@@ -504,6 +543,10 @@ mod tests {
         let info = get_app_version_info();
         assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         assert!(info.build >= 1);
+        #[cfg(target_arch = "aarch64")]
+        assert!(info.target.contains("ARM64"));
+        #[cfg(not(target_arch = "aarch64"))]
+        assert!(info.target.contains("x64"));
     }
 
     #[test]

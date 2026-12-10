@@ -15,6 +15,8 @@ const SVG = {
 const state = {
   partyProto: "partyboost", // "partyboost" | "auracast"
   speakers: [],
+  nearbySpeakers: [],
+  nearbyDrawerOpen: false,
   otherPeripherals: [],
   activeBleMac: null,
   openSessionMacs: [],
@@ -28,8 +30,9 @@ const state = {
   eqDraft5: [0, 0, 0, 0, 0],
   eqDraft7: [0, 0, 0, 0, 0, 0, 0],
   eqActiveCategory: null,
-  appVersion: "1.2.0",
-  appBuild: 10,
+  appVersion: "1.4.0",
+  appBuild: 12,
+  appTarget: "Windows Nativo",
   updateInfo: null,
   updateDownloading: false,
   updateReady: false,
@@ -124,6 +127,7 @@ async function fetchSnapshot() {
   try {
     const snap = await invoke("get_speakers_snapshot");
     state.speakers = snap.speakers || [];
+    state.nearbySpeakers = snap.nearby_speakers || [];
     state.otherPeripherals = snap.other_peripherals || [];
     state.activeBleMac = snap.active_ble_mac || null;
     state.openSessionMacs = snap.open_session_macs || [];
@@ -147,6 +151,18 @@ async function fetchSnapshot() {
 
     document.getElementById("speakersCount").textContent = String(state.speakers.length);
 
+    const nearbyBtn = document.getElementById("nearbyToggleBtn");
+    const nearbyLbl = document.getElementById("nearbyToggleLabel");
+    if (state.nearbySpeakers.length > 0) {
+      nearbyBtn.classList.remove("hidden");
+      nearbyLbl.textContent = state.nearbyDrawerOpen
+        ? `Ocultar próximas (${state.nearbySpeakers.length})`
+        : `+ Próximas (${state.nearbySpeakers.length})`;
+    } else {
+      state.nearbyDrawerOpen = false;
+      nearbyBtn.classList.add("hidden");
+    }
+
     const restoreBtn = document.getElementById("restoreDismissedBtn");
     const restoreLbl = document.getElementById("restoreDismissedLabel");
     if (state.dismissedCount > 0) {
@@ -157,6 +173,7 @@ async function fetchSnapshot() {
     }
 
     renderSpeakerStrip();
+    renderNearbyDrawer();
     renderSelectedHero();
     renderMultiGroup();
     renderEqCard();
@@ -172,8 +189,7 @@ function renderSpeakerStrip() {
   if (!state.speakers.length) {
     strip.innerHTML = `
       <div class="empty-compact">
-        <div class="spinner"></div>
-        <span>Nenhuma caixa visível. Ligue uma caixa por perto.</span>
+        <span>Nenhuma caixa JBL conectada no Bluetooth deste PC. Conecte sua caixa no Bluetooth do Windows para adicioná-la automaticamente.</span>
       </div>
     `;
     return;
@@ -246,6 +262,65 @@ function renderSpeakerStrip() {
     });
   });
 }
+
+function renderNearbyDrawer() {
+  const drawer = document.getElementById("nearbyDrawer");
+  if (!drawer) return;
+  if (!state.nearbyDrawerOpen || !state.nearbySpeakers.length) {
+    drawer.classList.add("hidden");
+    drawer.innerHTML = "";
+    return;
+  }
+
+  drawer.classList.remove("hidden");
+  drawer.innerHTML = `
+    <div class="nearby-drawer-head">
+      <span>Caixas JBL no alcance (não conectadas ao Bluetooth — ignoradas automaticamente)</span>
+    </div>
+    ${state.nearbySpeakers
+      .map((sp) => {
+        const statusTxt = sp.is_paired_in_windows ? "Pareada (desconectada)" : "Não pareada neste PC";
+        return `
+          <div class="nearby-row">
+            <img class="nearby-thumb" src="${sp.image_path}" alt="${escapeHtml(sp.model_name)}" />
+            <div class="nearby-info">
+              <div class="nearby-title">${escapeHtml(sp.display_name)}</div>
+              <div class="nearby-sub">${escapeHtml(sp.model_name)} • ${statusTxt} • ${sp.rssi_dbm} dBm</div>
+            </div>
+            <button class="btn-secondary btn-xs" data-add-nearby="${sp.ble_mac}">+ Adicionar</button>
+          </div>
+        `;
+      })
+      .join("")}
+  `;
+
+  drawer.querySelectorAll("[data-add-nearby]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mac = btn.dataset.addNearby;
+      btn.disabled = true;
+      try {
+        const label = await invoke("add_nearby_speaker", { bleMac: mac });
+        state.selectedBleMac = mac;
+        showToast(`${label} adicionada às Minhas Caixas`);
+        await fetchSnapshot();
+      } catch (e) {
+        btn.disabled = false;
+        showToast(`Erro ao adicionar caixa: ${e}`, true);
+      }
+    });
+  });
+}
+
+document.getElementById("nearbyToggleBtn")?.addEventListener("click", () => {
+  state.nearbyDrawerOpen = !state.nearbyDrawerOpen;
+  const lbl = document.getElementById("nearbyToggleLabel");
+  if (lbl && state.nearbySpeakers.length > 0) {
+    lbl.textContent = state.nearbyDrawerOpen
+      ? `Ocultar próximas (${state.nearbySpeakers.length})`
+      : `+ Próximas (${state.nearbySpeakers.length})`;
+  }
+  renderNearbyDrawer();
+});
 
 function renderSelectedHero() {
   const cardEl = document.getElementById("selectedSpeakerCard");
@@ -1198,7 +1273,7 @@ function openUpdateModal(info) {
     badge.textContent = `v${info.current_version} → v${info.latest_version}`;
     title.textContent = `Auralis v${info.latest_version} disponível`;
     const sizeStr = info.size_bytes ? ` • ${fmtMb(info.size_bytes)}` : "";
-    sub.textContent = `${info.installer_name || "Auralis_Setup_x64.exe"}${sizeStr}`;
+    sub.textContent = `${info.installer_name || "Auralis_Setup_Universal.exe"}${sizeStr}`;
     notes.textContent =
       (info.release_notes && info.release_notes.trim()) ||
       "Nova versão disponível no GitHub Releases.";
@@ -1218,7 +1293,7 @@ function openUpdateModal(info) {
   } else {
     badge.textContent = `v${info.current_version} • Build #${info.current_build || state.appBuild}`;
     title.textContent = "Auralis está atualizado";
-    sub.textContent = "GitHub Releases • ArthurA32/auralis";
+    sub.textContent = `${state.appTarget} • GitHub Releases • ArthurA32/auralis`;
     notes.textContent = `Você já está na versão mais recente (v${info.current_version}).`;
     dlBtn.classList.add("hidden");
     rsBtn.classList.add("hidden");
@@ -1275,7 +1350,8 @@ document.getElementById("updateDownloadBtn").addEventListener("click", async () 
   dlBtn.disabled = true;
   dlBtn.textContent = "Baixando...";
   progWrap.classList.remove("hidden");
-  document.getElementById("updateProgressStage").textContent = "Baixando Auralis_Setup_x64.exe...";
+  const dlName = state.updateInfo.installer_name || "Auralis_Setup_Universal.exe";
+  document.getElementById("updateProgressStage").textContent = `Baixando ${dlName}...`;
   document.getElementById("updateProgressPct").textContent = "0%";
   document.getElementById("updateProgressFill").style.width = "0%";
   document.getElementById("updateProgressFill").className = "mini-bar-fill";
@@ -1340,6 +1416,7 @@ invoke("get_app_version")
     if (info && info.version) {
       state.appVersion = info.version;
       state.appBuild = info.build || state.appBuild;
+      state.appTarget = info.target || state.appTarget;
     }
     updateTopbarBadge();
   })

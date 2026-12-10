@@ -1,5 +1,6 @@
 ; ==============================================================================
-; AURALIS — INSTALADOR OFICIAL WINDOWS x64 (COM MODO /UPDATE /AUTO_RESTART)
+; AURALIS — INSTALADOR UNIVERSAL INTELIGENTE WINDOWS (x64 + ARM64 NATIVO)
+; Autodetecção Win32 (IsWow64Process2 + fallback WOW64) + /UPDATE /AUTO_RESTART
 ; Mesmo padrão de upgrade silencioso sem janela CMD do Arduino Turbo IDE
 ; ==============================================================================
 
@@ -18,7 +19,13 @@ SetCompressor /SOLID lzma
   !define APP_VERSION "1.4.0"
 !endif
 !ifndef OUTPUT_FILE
-  !define OUTPUT_FILE "..\dist\Auralis_Setup_x64.exe"
+  !define OUTPUT_FILE "..\dist\Auralis_Setup_Universal.exe"
+!endif
+!ifndef BIN_X64
+  !define BIN_X64 "..\dist\Auralis_x64.exe"
+!endif
+!ifndef BIN_ARM64
+  !define BIN_ARM64 "..\dist\Auralis_ARM64.exe"
 !endif
 !define APP_EXE "Auralis.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Auralis"
@@ -26,18 +33,21 @@ SetCompressor /SOLID lzma
 
 VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
-VIAddVersionKey "FileDescription" "${APP_NAME} Installer"
+VIAddVersionKey "FileDescription" "${APP_NAME} Universal Installer (x64 + ARM64)"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 
-Name "${APP_NAME} ${APP_VERSION}"
+Name "${APP_NAME} ${APP_VERSION} (Universal x64/ARM64)"
 OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Auralis"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 
 Var AutoRestart
 Var IsUpdating
+Var NoLaunch
+Var TargetArch
+Var TargetArchLabel
 
 !define MUI_ICON "..\crates\jbl-desktop\icons\icon.ico"
 !define MUI_UNICON "..\crates\jbl-desktop\icons\icon.ico"
@@ -46,8 +56,8 @@ Var IsUpdating
 
 ; 1. Boas-vindas (pulada em /UPDATE)
 !define MUI_PAGE_CUSTOMFUNCTION_PRE WelcomePre
-!define MUI_WELCOMEPAGE_TITLE "Bem-vindo ao Instalador do ${APP_NAME}"
-!define MUI_WELCOMEPAGE_TEXT "O ${APP_NAME} oferece controle Bluetooth LE nativo em Rust para suas caixas de som (PartyBoost, Auracast, Equalizador) e monitoramento ultraleve de bateria na bandeja do Windows.$\r$\n$\r$\nClique em Avançar para continuar."
+!define MUI_WELCOMEPAGE_TITLE "Bem-vindo ao Instalador Universal do ${APP_NAME}"
+!define MUI_WELCOMEPAGE_TEXT "O ${APP_NAME} oferece controle Bluetooth LE nativo em Rust para 25 caixas JBL (PartyBoost, Auracast, Equalizador), motor WASAPI Audio Sync multi-saída e monitor ultraleve de bateria na bandeja do Windows.$\r$\n$\r$\nArquitetura detectada automaticamente: $TargetArchLabel$\r$\n$\r$\nClique em Avançar para continuar."
 !insertmacro MUI_PAGE_WELCOME
 
 ; 2. Pasta de instalação (pulada em /UPDATE)
@@ -75,12 +85,61 @@ Var IsUpdating
 !insertmacro MUI_LANGUAGE "PortugueseBR"
 
 ; ==============================================================================
+; AUTODETECÇÃO NATIVA DE ARQUITETURA (x64 vs ARM64)
+; ==============================================================================
+
+Function DetectCpuArch
+  StrCpy $TargetArch "x64"
+  StrCpy $TargetArchLabel "Windows x64 Nativo (Intel/AMD)"
+
+  ; Camada 1 (Win32 oficial): kernel32::IsWow64Process2(hProcess, *USHORT ProcessMachine, *USHORT NativeMachine)
+  ; IMAGE_FILE_MACHINE_ARM64 = 0xAA64 (43620) | IMAGE_FILE_MACHINE_AMD64 = 0x8664 (34404)
+  System::Call 'kernel32::GetCurrentProcess() p .r0'
+  System::Call 'kernel32::IsWow64Process2(p r0, *i 0 .r1, *i 0 .r2) i .r3'
+  ${If} $3 != 0
+    IntOp $2 $2 & 0xFFFF
+    ${If} $2 == 43620
+      StrCpy $TargetArch "ARM64"
+      StrCpy $TargetArchLabel "Windows ARM64 Nativo (Snapdragon / ARM)"
+      Return
+    ${ElseIf} $2 == 34404
+      StrCpy $TargetArch "x64"
+      StrCpy $TargetArchLabel "Windows x64 Nativo (Intel/AMD)"
+      Return
+    ${EndIf}
+  ${EndIf}
+
+  ; Camada 2 (Fallback via variáveis de ambiente WOW64)
+  ReadEnvStr $0 "PROCESSOR_ARCHITEW6432"
+  ${If} $0 == "ARM64"
+    StrCpy $TargetArch "ARM64"
+    StrCpy $TargetArchLabel "Windows ARM64 Nativo (Snapdragon / ARM)"
+    Return
+  ${EndIf}
+  ReadEnvStr $0 "PROCESSOR_ARCHITECTURE"
+  ${If} $0 == "ARM64"
+    StrCpy $TargetArch "ARM64"
+    StrCpy $TargetArchLabel "Windows ARM64 Nativo (Snapdragon / ARM)"
+  ${EndIf}
+FunctionEnd
+
+; ==============================================================================
 ; INICIALIZAÇÃO & DETECÇÃO DE /UPDATE /AUTO_RESTART (PADRÃO TURBO IDE)
 ; ==============================================================================
 
 Function .onInit
+  Call DetectCpuArch
+
   StrCpy $IsUpdating "0"
   StrCpy $AutoRestart "0"
+  StrCpy $NoLaunch "0"
+
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/NO_LAUNCH" $R1
+  ${IfNot} ${Errors}
+    StrCpy $NoLaunch "1"
+  ${EndIf}
 
   ${GetParameters} $R0
   ClearErrors
@@ -100,7 +159,7 @@ FunctionEnd
 
 Function CustomGUIInit
   ${If} $IsUpdating == "1"
-    SendMessage $HWNDPARENT 0x000C 0 "STR:Atualizando ${APP_NAME} para v${APP_VERSION}"
+    SendMessage $HWNDPARENT 0x000C 0 "STR:Atualizando ${APP_NAME} ($TargetArch) para v${APP_VERSION}"
   ${EndIf}
 FunctionEnd
 
@@ -124,8 +183,8 @@ FunctionEnd
 
 Function InstFilesPre
   ${If} $IsUpdating == "1"
-    SendMessage $HWNDPARENT 0x000C 0 "STR:Atualizando ${APP_NAME}"
-    !insertmacro MUI_HEADER_TEXT "Atualizando ${APP_NAME} para v${APP_VERSION}" "Aguarde enquanto os arquivos estão sendo atualizados..."
+    SendMessage $HWNDPARENT 0x000C 0 "STR:Atualizando ${APP_NAME} ($TargetArch)"
+    !insertmacro MUI_HEADER_TEXT "Atualizando ${APP_NAME} para v${APP_VERSION}" "Instalando binário nativo $TargetArchLabel..."
     SetAutoClose true
   ${EndIf}
 FunctionEnd
@@ -149,13 +208,18 @@ Section "Auralis (Obrigatório)" SecCore
   Sleep 800
 
   SetOutPath "$INSTDIR"
+  DetailPrint "Arquitetura detectada: $TargetArchLabel"
   ${If} $IsUpdating == "1"
-    DetailPrint "Atualizando ${APP_NAME} para v${APP_VERSION}..."
+    DetailPrint "Atualizando ${APP_NAME} ($TargetArch) para v${APP_VERSION}..."
   ${Else}
-    DetailPrint "Instalando ${APP_NAME} v${APP_VERSION}..."
+    DetailPrint "Instalando ${APP_NAME} v${APP_VERSION} ($TargetArch)..."
   ${EndIf}
 
-  File "..\dist\Auralis.exe"
+  ${If} $TargetArch == "ARM64"
+    File "/oname=${APP_EXE}" "${BIN_ARM64}"
+  ${Else}
+    File "/oname=${APP_EXE}" "${BIN_X64}"
+  ${EndIf}
 
   ; Atalho no Menu Iniciar
   CreateDirectory "$SMPROGRAMS\Auralis"
@@ -164,8 +228,9 @@ Section "Auralis (Obrigatório)" SecCore
 
   ; Desinstalador + registro atualizado em Aplicativos Instalados do Windows
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME} — Controle Acústico Bluetooth"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME} — Controle Acústico Bluetooth ($TargetArch)"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Architecture" "$TargetArch"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "${APP_WEBSITE}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
@@ -174,17 +239,19 @@ Section "Auralis (Obrigatório)" SecCore
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 
-  ; Se for atualização (/UPDATE /AUTO_RESTART) ou silencioso (/S), reabre o app atualizado!
-  ${If} $AutoRestart == "1"
-    DetailPrint "Reiniciando ${APP_NAME} v${APP_VERSION}..."
-    Sleep 600
-    Exec '"$INSTDIR\${APP_EXE}" --after-update'
-  ${Else}
-    IfSilent do_silent_restart skip_silent_restart
-    do_silent_restart:
+  ; Se for atualização (/UPDATE /AUTO_RESTART) ou silencioso (/S), reabre o app atualizado (exceto se /NO_LAUNCH)
+  ${If} $NoLaunch != "1"
+    ${If} $AutoRestart == "1"
+      DetailPrint "Reiniciando ${APP_NAME} v${APP_VERSION} ($TargetArch)..."
       Sleep 600
       Exec '"$INSTDIR\${APP_EXE}" --after-update'
-    skip_silent_restart:
+    ${Else}
+      IfSilent do_silent_restart skip_silent_restart
+      do_silent_restart:
+        Sleep 600
+        Exec '"$INSTDIR\${APP_EXE}" --after-update'
+      skip_silent_restart:
+    ${EndIf}
   ${EndIf}
 SectionEnd
 
@@ -201,7 +268,7 @@ Section "Iniciar automaticamente com o Windows (bandeja em segundo plano)" SecAu
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "Instala o aplicativo Auralis e o monitor ultraleve de bateria Bluetooth."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "Instala automaticamente a versão nativa do Auralis ($TargetArchLabel) e o monitor ultraleve de bateria Bluetooth."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Cria um atalho do Auralis na sua Área de Trabalho."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecAutoStart} "Inicia o Auralis silenciosamente na bandeja do Windows (~6 MB de RAM) para monitorar baterias e avisar quando estiverem baixas."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END

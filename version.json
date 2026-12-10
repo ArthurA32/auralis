@@ -5,10 +5,23 @@
     "target": "Windows x64 Nativo",
     "releaseDate": "2026-12-10",
     "changelog": [
+      "Instalador Universal único (Auralis_Setup_Universal.exe) com autodetecção nativa de arquitetura Windows x64 (Intel/AMD) e Windows ARM64 (Snapdragon/ARM)",
+      "Filtro anti-vizinhos em Minhas Caixas: o Auralis agora adiciona automaticamente apenas caixas conectadas no Bluetooth do Windows (mantendo suas caixas salvas para Multi-Caixa e oferecendo o menu sob demanda + Próximas)",
       "Unificação completa do JBL Audio Sync dentro do Auralis (nova aba Audio Sync no painel Dock OLED): sincronize caixas de protocolos diferentes tocando todas ao mesmo tempo (ex.: Boombox 3 + par Auracast Xtreme 4 & Flip 7 = 3 caixas juntas no PC!)",
       "Motor nativo WASAPI Loopback em Rust puro (crate jbl-audio-sync): equalização de delay independente (1 ms, faixa ±500 / ±1000 ms) sem estalos (Crossfade Cosseno Dual-Tap 15 ms), interpolação Hermite 4-pontos (48 kHz ↔ 44.1 kHz) e controlador PI Anti-Drift (ASRC)",
       "Volume Dual estilo Samsung One UI: volume físico AVRCP bidirecional por caixa (sincronizado com os botões + / - das JBLs), Volume Mestre Proporcional (Grupo), Igualar Volumes, Trim Digital (-18 a +6 dB) com soft-limiter, Mudo (HW), Solo e Fase 180°",
-      "Ponte Virtual FxSound em 1 clique (IPolicyConfig), Pulso de Sincronia (Metrônomo), VU meters L/R em tempo real, Presets salvos (com importação automática das configurações antigas de JblAudioSync) e execução contínua mesmo minimizado na bandeja"
+      "Ponte Virtual FxSound em 1 clique (IPolicyConfig), Pulso de Sincronia (Metrônomo), VU meters L/R em tempo real, Presets salvos e execução contínua mesmo minimizado na bandeja"
+    ]
+  },
+  "arm64": {
+    "version": "1.4.0",
+    "build": 12,
+    "target": "Windows ARM64 Nativo",
+    "releaseDate": "2026-12-10",
+    "changelog": [
+      "Compilação 100% nativa aarch64-pc-windows-msvc (PE 0xAA64, sem emulação x64) distribuída no Instalador Universal (Auralis_Setup_Universal.exe)",
+      "Filtro anti-vizinhos em Minhas Caixas: adiciona automaticamente apenas caixas conectadas no Bluetooth do Windows (com menu sob demanda + Próximas)",
+      "Motor unificado WASAPI Audio Sync + catálogo oficial de 25 caixas JBL (PartyBoost, Auracast e Protocolo 4)"
     ]
   }
 }

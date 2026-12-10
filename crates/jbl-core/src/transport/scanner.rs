@@ -91,10 +91,16 @@ fn upsert_discovered(
             } else {
                 speaker.adv_name.clone()
             };
-            let keep_paired = speaker
-                .paired_classic
-                .clone()
-                .or_else(|| existing.paired_classic.clone());
+            // Em scan continuo (`sticky_connectable == false`), `paired_classic` vem do cache atualizado do Windows:
+            // se o dispositivo tem `classic_mac_crc` e o Windows nao reporta mais pareamento, nao reter dado obsoleto.
+            let keep_paired = if !sticky_connectable && speaker.adv.classic_mac_crc.is_some() {
+                speaker.paired_classic.clone()
+            } else {
+                speaker
+                    .paired_classic
+                    .clone()
+                    .or_else(|| existing.paired_classic.clone())
+            };
             let keep_connectable = if sticky_connectable {
                 existing.is_ble_connectable || speaker.is_ble_connectable
             } else if is_scan_response {
@@ -405,11 +411,14 @@ impl ContinuousBleScanner {
             Arc::new(Mutex::new(HashMap::new()));
         let stop_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-        // Thread leve atualiza status A2DP do Windows Classic a cada 4 segundos
+        let notify = Arc::new(on_change);
+
+        // Thread leve atualiza status A2DP do Windows Classic a cada 4 segundos e notifica UI ao conectar/desconectar
         {
             let paired_bg = Arc::clone(&paired_cache);
             let devices_bg = Arc::clone(&devices);
             let stop_bg = Arc::clone(&stop_refresh);
+            let notify_bg = Arc::clone(&notify);
             std::thread::spawn(move || {
                 while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_secs(4));
@@ -419,16 +428,42 @@ impl ContinuousBleScanner {
                     if let Ok(list) = list_paired_classic_devices() {
                         let map: HashMap<u16, PairedClassicDevice> =
                             list.into_iter().map(|d| (d.classic_mac_crc, d)).collect();
+                        let mut changed = false;
                         if let Ok(mut pc) = paired_bg.lock() {
+                            if pc.len() != map.len()
+                                || map.iter().any(|(k, v)| {
+                                    pc.get(k)
+                                        .map(|old| old.is_connected != v.is_connected)
+                                        .unwrap_or(true)
+                                })
+                            {
+                                changed = true;
+                            }
                             *pc = map.clone();
                         }
                         if let Ok(mut devs) = devices_bg.lock() {
                             for sp in devs.values_mut() {
-                                sp.paired_classic = sp
+                                let next_paired = sp
                                     .adv
                                     .classic_mac_crc
                                     .and_then(|crc| map.get(&crc).cloned());
+                                let prev_conn = sp
+                                    .paired_classic
+                                    .as_ref()
+                                    .map(|p| p.is_connected)
+                                    .unwrap_or(false);
+                                let next_conn = next_paired
+                                    .as_ref()
+                                    .map(|p| p.is_connected)
+                                    .unwrap_or(false);
+                                if prev_conn != next_conn {
+                                    changed = true;
+                                }
+                                sp.paired_classic = next_paired;
                             }
+                        }
+                        if changed {
+                            notify_bg();
                         }
                     }
                 }
@@ -437,7 +472,6 @@ impl ContinuousBleScanner {
 
         let devices_cb = Arc::clone(&devices);
         let paired_cb = Arc::clone(&paired_cache);
-        let notify = Arc::new(on_change);
 
         let watcher = BluetoothLEAdvertisementWatcher::new()?;
         watcher.SetScanningMode(BluetoothLEScanningMode::Active)?;

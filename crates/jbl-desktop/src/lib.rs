@@ -161,8 +161,30 @@ impl Default for AppSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NearbySpeakerDto {
+    pub ble_mac: String,
+    pub classic_mac: Option<String>,
+    pub classic_mac_crc: Option<u16>,
+    pub pid: u16,
+    pub mid: u8,
+    pub display_name: String,
+    pub model_name: String,
+    pub slug: String,
+    pub color: String,
+    pub image_path: String,
+    pub rssi_dbm: i16,
+    pub is_ble_connectable: bool,
+    pub is_paired_in_windows: bool,
+    pub supports_partyboost: bool,
+    pub supports_auracast: bool,
+    pub battery_percent: Option<u8>,
+    pub battery_coarse_3bit: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotDto {
     pub speakers: Vec<SpeakerCardDto>,
+    pub nearby_speakers: Vec<NearbySpeakerDto>,
     pub other_peripherals: Vec<BtPeripheralBattery>,
     pub active_ble_mac: Option<String>,
     pub open_session_macs: Vec<String>,
@@ -369,6 +391,114 @@ fn deduplicate_saved(list: &mut Vec<SavedSpeaker>) -> bool {
     }
     *list = unique;
     changed || list.len() != orig_len
+}
+
+const MAX_NEARBY_SPEAKERS: usize = 10;
+
+/// Regra anti-poluicao (predios, ruas, lojas):
+/// Uma caixa detectada no ar via BLE so entra automaticamente em "Minhas Caixas"
+/// (e em `saved_devices.json` / alertas de bateria) se:
+/// 1) Estiver EFETIVAMENTE CONECTADA no Bluetooth do Windows (`paired_classic.is_connected == true`), OU
+/// 2) Ja pertencer ao dono em `saved_devices.json` (conectada antes neste PC ou adicionada manualmente —
+///    preserva a 2a caixa Slave no PartyBoost/Auracast mesmo quando so a Master esta no A2DP), OU
+/// 3) Tiver uma sessao GATT aberta no aplicativo.
+fn is_owned_or_connected_speaker(
+    sp: &DiscoveredSpeaker,
+    saved_list: &[SavedSpeaker],
+    open_sessions: &[(String, String, u16, bool, SpeakerDevInfo)],
+) -> bool {
+    if sp
+        .paired_classic
+        .as_ref()
+        .map(|p| p.is_connected)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
+    let live_classic = sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str());
+    let live_crc = sp
+        .adv
+        .classic_mac_crc
+        .filter(|&c| c != 0)
+        .or_else(|| compute_crc_from_classic(live_classic));
+
+    if saved_list.iter().any(|s| {
+        same_identity(
+            s.pid,
+            s.classic_mac_crc,
+            s.classic_mac.as_deref(),
+            &s.ble_mac,
+            sp.adv.pid,
+            live_crc,
+            live_classic,
+            &sp.ble_mac,
+        )
+    }) {
+        return true;
+    }
+
+    let canon_key = canonical_dismiss_key(sp.adv.pid, live_crc, live_classic, &sp.ble_mac);
+    open_sessions.iter().any(|(sk, amac, apid, _, ainfo)| {
+        sk == &canon_key
+            || same_identity(
+                *apid,
+                compute_crc_from_classic(ainfo.classic_mac.as_deref()),
+                ainfo.classic_mac.as_deref(),
+                amac,
+                sp.adv.pid,
+                live_crc,
+                live_classic,
+                &sp.ble_mac,
+            )
+    })
+}
+
+fn is_owned_or_connected_for_alert(
+    sp: &DiscoveredSpeaker,
+    saved_list: &[SavedSpeaker],
+    open_snaps: &[(String, u16, Option<String>, Option<BatteryReading>)],
+) -> bool {
+    if sp
+        .paired_classic
+        .as_ref()
+        .map(|p| p.is_connected)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let live_classic = sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str());
+    let live_crc = sp
+        .adv
+        .classic_mac_crc
+        .filter(|&c| c != 0)
+        .or_else(|| compute_crc_from_classic(live_classic));
+    if saved_list.iter().any(|s| {
+        same_identity(
+            s.pid,
+            s.classic_mac_crc,
+            s.classic_mac.as_deref(),
+            &s.ble_mac,
+            sp.adv.pid,
+            live_crc,
+            live_classic,
+            &sp.ble_mac,
+        )
+    }) {
+        return true;
+    }
+    open_snaps.iter().any(|(amac, apid, aclassic, _)| {
+        same_identity(
+            *apid,
+            compute_crc_from_classic(aclassic.as_deref()),
+            aclassic.as_deref(),
+            amac,
+            sp.adv.pid,
+            live_crc,
+            live_classic,
+            &sp.ble_mac,
+        )
+    })
 }
 
 impl AppState {
@@ -773,25 +903,6 @@ impl AppState {
             .and_then(|g| g.as_ref().map(|s| s.snapshot(BLE_TTL)))
             .unwrap_or_default();
 
-        // Filtra caixas ocultadas/excluidas manualmente nesta sessao antes de salvar ou renderizar
-        let live_list: Vec<DiscoveredSpeaker> = live_raw
-            .into_iter()
-            .filter(|sp| {
-                let k = canonical_dismiss_key(
-                    sp.adv.pid,
-                    sp.adv.classic_mac_crc,
-                    sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str()),
-                    &sp.ble_mac,
-                );
-                !dismissed_set.contains(&k)
-                    && !dismissed_set.contains(&format!("ble:{}", sp.ble_mac.to_uppercase()))
-            })
-            .collect();
-
-        for sp in &live_list {
-            self.upsert_from_discovered(sp);
-        }
-
         let paired_classic = self
             .scanner
             .lock()
@@ -824,6 +935,70 @@ impl AppState {
             .or_else(|| open_session_macs.first().cloned());
         drop(sessions_guard);
 
+        let saved_before = self.saved.lock().map(|g| g.clone()).unwrap_or_default();
+
+        // Filtra caixas ocultadas manualmente e separa estritamente:
+        // - `owned_live`: caixas conectadas no Bluetooth do Windows, ja salvas pelo dono ou com sessao GATT aberta
+        // - `nearby_raw`: caixas JBL de terceiros / desconectadas ao redor (NUNCA entram sozinhas em Minhas Caixas!)
+        let mut owned_live: Vec<DiscoveredSpeaker> = Vec::new();
+        let mut nearby_speakers: Vec<NearbySpeakerDto> = Vec::new();
+        for sp in live_raw {
+            let live_classic = sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str());
+            let k = canonical_dismiss_key(
+                sp.adv.pid,
+                sp.adv.classic_mac_crc,
+                live_classic,
+                &sp.ble_mac,
+            );
+            let is_dismissed = dismissed_set.contains(&k)
+                || dismissed_set.contains(&format!("ble:{}", sp.ble_mac.to_uppercase()));
+            if is_dismissed {
+                continue;
+            }
+            if is_owned_or_connected_speaker(&sp, &saved_before, &open_sessions_meta) {
+                owned_live.push(sp);
+            } else if nearby_speakers.len() < MAX_NEARBY_SPEAKERS {
+                let display_name = sp
+                    .paired_classic
+                    .as_ref()
+                    .map(|p| p.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| {
+                        if !sp.adv_name.is_empty() {
+                            Some(sp.adv_name.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_else(|| sp.model_name.clone());
+                nearby_speakers.push(NearbySpeakerDto {
+                    ble_mac: sp.ble_mac.clone(),
+                    classic_mac: sp.paired_classic.as_ref().map(|p| p.classic_mac.clone()),
+                    classic_mac_crc: sp.adv.classic_mac_crc,
+                    pid: sp.adv.pid,
+                    mid: sp.adv.mid,
+                    display_name,
+                    model_name: sp.model_name.clone(),
+                    slug: sp.slug.clone(),
+                    color: sp.color.clone(),
+                    image_path: resolve_speaker_image(&sp.slug, sp.adv.mid),
+                    rssi_dbm: sp.rssi_dbm,
+                    is_ble_connectable: sp.is_ble_connectable,
+                    is_paired_in_windows: sp.paired_classic.is_some(),
+                    supports_partyboost: sp.supports_partyboost,
+                    supports_auracast: sp.supports_auracast,
+                    battery_percent: sp.adv.exact_battery_percent,
+                    battery_coarse_3bit: sp.adv.battery_coarse_3bit,
+                });
+            }
+        }
+
+        // Apenas caixas conectadas no Bluetooth (ou ja pertencentes ao dono) sao persistidas em saved_devices.json!
+        for sp in &owned_live {
+            self.upsert_from_discovered(sp);
+        }
+
+        let live_list = owned_live;
         let saved_list = self.saved.lock().map(|g| g.clone()).unwrap_or_default();
         let mut cards: Vec<SpeakerCardDto> = Vec::new();
 
@@ -1108,6 +1283,7 @@ impl AppState {
 
         SnapshotDto {
             speakers: cards,
+            nearby_speakers,
             other_peripherals,
             active_ble_mac,
             open_session_macs,
@@ -2840,6 +3016,55 @@ async fn restore_dismissed_speakers(
     Ok(())
 }
 
+/// Adiciona manualmente uma caixa proxima (ex.: 2a caixa escrava de PartyBoost/Auracast
+/// ou caixa em teste que ainda nao foi conectada no Bluetooth Classic do Windows).
+#[tauri::command]
+async fn add_nearby_speaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+) -> Result<String, String> {
+    let found = state
+        .scanner
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().and_then(|sc| {
+                sc.snapshot(BLE_TTL)
+                    .into_iter()
+                    .find(|sp| sp.ble_mac.eq_ignore_ascii_case(&ble_mac))
+            })
+        })
+        .ok_or_else(|| "Caixa não encontrada no alcance BLE atual. Aproxime ou ligue a caixa.".to_string())?;
+
+    let live_classic = found.paired_classic.as_ref().map(|p| p.classic_mac.as_str());
+    let key = canonical_dismiss_key(
+        found.adv.pid,
+        found.adv.classic_mac_crc,
+        live_classic,
+        &found.ble_mac,
+    );
+    if let Ok(mut dismissed) = state.dismissed.lock() {
+        dismissed.remove(&key);
+        dismissed.remove(&format!("ble:{}", found.ble_mac.to_uppercase()));
+    }
+
+    state.upsert_from_discovered(&found);
+    let label = found
+        .paired_classic
+        .as_ref()
+        .map(|p| p.name.clone())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| found.model_name.clone());
+    state.push_log(
+        "INFO",
+        &found.ble_mac,
+        format!("Caixa adicionada manualmente às Minhas Caixas: {label}"),
+    );
+    let _ = app.emit("speakers-updated", ());
+    Ok(label)
+}
+
 #[tauri::command]
 fn get_app_version() -> updater::AppVersionInfo {
     updater::get_app_version_info()
@@ -3512,6 +3737,10 @@ pub fn run() {
 
                         let mut known_jbl_macs: Vec<String> = Vec::new();
                         for sp in &live_jbl {
+                            // Anti-poluicao: NUNCA dispara alerta de bateria para caixa de vizinho/nao conectada!
+                            if !is_owned_or_connected_for_alert(sp, &saved_list, &open_snaps) {
+                                continue;
+                            }
                             let live_classic =
                                 sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str());
                             if let Some(cm) = live_classic {
@@ -3667,6 +3896,7 @@ pub fn run() {
             set_preset_eq,
             remove_saved_speaker,
             restore_dismissed_speakers,
+            add_nearby_speaker,
             get_app_version,
             check_for_updates,
             download_update,
@@ -4004,5 +4234,93 @@ mod tests {
         st.push_log("INFO", "TEST", &marker);
         let content = std::fs::read_to_string(&st.log_path).expect("auralis.log deve existir");
         assert!(content.contains(&marker));
+    }
+
+    #[test]
+    fn neighbor_ble_speaker_is_ignored_unless_bt_connected_or_saved() {
+        use jbl_core::ble_adv::{AudioChannel, HarmanAdvData};
+        use jbl_core::transport::scanner::PairedClassicDevice;
+
+        let mk_disc = |pid: u16, crc: u16, ble: &str, paired: Option<(&str, bool)>| DiscoveredSpeaker {
+            ble_address: 0x1122_3344_5566,
+            ble_mac: ble.to_string(),
+            ble_address_is_random: true,
+            rssi_dbm: -52,
+            is_ble_connectable: true,
+            adv_name: "JBL Vizinho".to_string(),
+            model_name: "JBL Charge 5".to_string(),
+            slug: "charge5".to_string(),
+            color: "Black".to_string(),
+            supports_partyboost: true,
+            supports_auracast: false,
+            adv: HarmanAdvData {
+                pid,
+                mid: 0x01,
+                harman_connectable: true,
+                channel: AudioChannel::Party,
+                battery_coarse_3bit: 1,
+                exact_battery_percent: None,
+                exact_charging: None,
+                role: DeviceRole::Normal,
+                host_name_crc: 0,
+                classic_mac_crc: Some(crc),
+                adv_auracast_supported: false,
+                adv_auracast_active: false,
+                allow_party: true,
+                streaming: false,
+                stereo_group_id: None,
+                is_format6_fddf: false,
+                raw_hex: String::new(),
+            },
+            paired_classic: paired.map(|(cm, conn)| PairedClassicDevice {
+                classic_mac: cm.to_string(),
+                classic_mac_u64: parse_mac_str(cm).unwrap_or(0),
+                classic_mac_crc: crc,
+                name: "JBL Teste".to_string(),
+                is_connected: conn,
+            }),
+            last_seen: Some(Instant::now()),
+        };
+
+        let empty_saved: Vec<SavedSpeaker> = Vec::new();
+        let empty_open: Vec<(String, String, u16, bool, SpeakerDevInfo)> = Vec::new();
+        let empty_snaps: Vec<(String, u16, Option<String>, Option<BatteryReading>)> = Vec::new();
+
+        // 1) Caixa de vizinho (nao pareada, nao conectada, nao salva) -> IGNORADA!
+        let neighbor = mk_disc(0x2040, 0x1234, "AA:BB:CC:DD:EE:01", None);
+        assert!(!is_owned_or_connected_speaker(&neighbor, &empty_saved, &empty_open));
+        assert!(!is_owned_or_connected_for_alert(&neighbor, &empty_saved, &empty_snaps));
+
+        // 2) Caixa pareada no Windows, mas DESCONECTADA (ex.: Book Go vendo caixas da casa) -> IGNORADA!
+        let paired_disconnected = mk_disc(
+            0x206D,
+            0xE423,
+            "55:26:CF:D5:38:74",
+            Some(("E8:26:CF:D5:38:74", false)),
+        );
+        assert!(!is_owned_or_connected_speaker(&paired_disconnected, &empty_saved, &empty_open));
+        assert!(!is_owned_or_connected_for_alert(&paired_disconnected, &empty_saved, &empty_snaps));
+
+        // 3) Caixa CONECTADA no Bluetooth do Windows -> ACEITA automaticamente!
+        let bt_connected = mk_disc(
+            0x20DC,
+            0x4DD2,
+            "55:18:5B:7B:C9:F9",
+            Some(("20:18:5B:7B:C9:F9", true)),
+        );
+        assert!(is_owned_or_connected_speaker(&bt_connected, &empty_saved, &empty_open));
+        assert!(is_owned_or_connected_for_alert(&bt_connected, &empty_saved, &empty_snaps));
+
+        // 4) Caixa ja salva pelo dono (ex.: Flip 7 Slave no Auracast com A2DP desconectado) -> PRESERVADA!
+        let mut flip_saved = mk_flip7_saved("46:5B:D7:8B:62:0A", "JBL Flip 7 de Arthur.", Some(80));
+        flip_saved.classic_mac_crc = Some(0x8F4A);
+        let flip_slave = mk_disc(
+            0x2107,
+            0x8F4A,
+            "6E:7C:99:EC:7E:F0", // mesmo com MAC BLE rotacionado!
+            Some(("50:1B:6A:FC:55:8D", false)),
+        );
+        assert!(is_owned_or_connected_speaker(&flip_slave, &[flip_saved.clone()], &empty_open));
+        assert!(is_owned_or_connected_for_alert(&flip_slave, &[flip_saved], &empty_snaps));
     }
 }

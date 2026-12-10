@@ -97,16 +97,22 @@
       <section class="dock-section">
         <div class="section-head">
           <span class="section-title">Minhas Caixas <span class="count-pill" id="speakersCount">0</span></span>
-          <button class="link-btn hidden" id="restoreDismissedBtn" title="Mostrar novamente caixas excluídas nesta sessão">
-            <span id="restoreDismissedLabel">Restaurar ocultas</span>
-          </button>
+          <div class="section-head-actions">
+            <button class="link-btn hidden" id="nearbyToggleBtn" title="Ver caixas JBL próximas fora do Bluetooth conectado (adicionar manualmente)">
+              <span id="nearbyToggleLabel">+ Próximas</span>
+            </button>
+            <button class="link-btn hidden" id="restoreDismissedBtn" title="Mostrar novamente caixas excluídas nesta sessão">
+              <span id="restoreDismissedLabel">Restaurar ocultas</span>
+            </button>
+          </div>
         </div>
         <div id="speakerStrip" class="speaker-strip">
           <div class="empty-compact">
             <div class="spinner"></div>
-            <span>Procurando caixas Bluetooth LE...</span>
+            <span>Verificando caixas conectadas no Bluetooth...</span>
           </div>
         </div>
+        <div id="nearbyDrawer" class="nearby-drawer hidden"></div>
       </section>
 
       <!-- 2. CARTÃO HERO DA CAIXA SELECIONADA -->
