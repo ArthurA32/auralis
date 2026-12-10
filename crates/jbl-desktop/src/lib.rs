@@ -1,5 +1,6 @@
 //! Backend Tauri v2 do Auralis Audio Control para Windows (100% Bluetooth real via `jbl-core`).
 
+mod audio_sync;
 mod notifier;
 mod updater;
 
@@ -215,6 +216,8 @@ pub struct AppState {
     staged_update: StdMutex<Option<PathBuf>>,
     /// True somente quando o usuario pede "Sair completamente" ou durante reinicio de auto-update.
     quitting: AtomicBool,
+    /// Motor nativo WASAPI Audio Sync (Loopback + Delay 1ms + Anti-Drift + AVRCP Dual Volume).
+    pub(crate) audio_sync: Arc<StdMutex<audio_sync::AudioSyncManager>>,
     logs: StdMutex<VecDeque<WireLogEntry>>,
 }
 
@@ -423,6 +426,7 @@ impl AppState {
             dismissed: StdMutex::new(HashSet::new()),
             staged_update: StdMutex::new(None),
             quitting: AtomicBool::new(false),
+            audio_sync: Arc::new(StdMutex::new(audio_sync::AudioSyncManager::new())),
             logs: StdMutex::new(VecDeque::with_capacity(MAX_WIRE_LOGS)),
         }
     }
@@ -3668,6 +3672,22 @@ pub fn run() {
             dismiss_toast,
             open_from_toast,
             hide_to_tray,
+            audio_sync::audio_sync_get_state,
+            audio_sync::audio_sync_refresh_devices,
+            audio_sync::audio_sync_get_telemetry,
+            audio_sync::audio_sync_select_devices,
+            audio_sync::audio_sync_toggle_routing,
+            audio_sync::audio_sync_enable_bridge,
+            audio_sync::audio_sync_open_fxsound,
+            audio_sync::audio_sync_set_offset,
+            audio_sync::audio_sync_set_pulse,
+            audio_sync::audio_sync_set_hw_volume,
+            audio_sync::audio_sync_set_master_volume,
+            audio_sync::audio_sync_equalize_volumes,
+            audio_sync::audio_sync_set_channel_dsp,
+            audio_sync::audio_sync_save_preset,
+            audio_sync::audio_sync_load_preset,
+            audio_sync::audio_sync_delete_preset,
         ])
         .build(tauri::generate_context!())
         .expect("Falha ao inicializar aplicacao Tauri v2");
@@ -3689,6 +3709,9 @@ pub fn run() {
         }
         RunEvent::Exit => {
             let st = app_handle.state::<AppState>();
+            if let Ok(mut am) = st.audio_sync.lock() {
+                am.stop_on_exit();
+            }
             if let Ok(mut sc) = st.scanner.lock() {
                 if let Some(s) = sc.take() {
                     s.stop();

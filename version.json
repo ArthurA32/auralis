@@ -1,14 +1,14 @@
 {
   "x64": {
-    "version": "1.3.0",
-    "build": 11,
+    "version": "1.4.0",
+    "build": 12,
     "target": "Windows x64 Nativo",
     "releaseDate": "2026-12-10",
     "changelog": [
-      "Catálogo universal expandido para todas as 25 caixas JBL com PartyBoost e/ou Auracast extraídas do catálogo oficial da Harman (incluindo PIDs corrigidos de Charge 5, Flip 6, Go 4, Clip 5 e Charge 6 + Flip 5, Pulse 4, Boombox 2, Xtreme 3, Pulse 5, Go 4 DUO L/R e Tuner 3)",
-      "Implementado suporte isolado ao novo Protocolo 4 (00 DD + Service Data BLE 0xFDDF Format 6 — experimental) para a geração 2025/2026+: Boombox 4, Xtreme 5, Pulse 6, Clip 6, Grip, Go 5, Charge Essential 3 SE e Flip Essential 3 SE — totalmente separado do motor 0xAA para zero regressões",
-      "142 fotos 3D reais em estúdio (todas as cores oficiais das 25 caixas) otimizadas para WebP leve (apenas 1,30 MB total — menor que os PNGs das 3 caixas anteriores!)",
-      "Presets de EQ oficiais adicionados para Charge 6 e Tuner 3, leitura de bateria exata direto do beacon 0xFDDF na geração Protocolo 4 e rótulos 100% dinâmicos na interface Dock OLED"
+      "Unificação completa do JBL Audio Sync dentro do Auralis (nova aba Audio Sync no painel Dock OLED): sincronize caixas de protocolos diferentes tocando todas ao mesmo tempo (ex.: Boombox 3 + par Auracast Xtreme 4 & Flip 7 = 3 caixas juntas no PC!)",
+      "Motor nativo WASAPI Loopback em Rust puro (crate jbl-audio-sync): equalização de delay independente (1 ms, faixa ±500 / ±1000 ms) sem estalos (Crossfade Cosseno Dual-Tap 15 ms), interpolação Hermite 4-pontos (48 kHz ↔ 44.1 kHz) e controlador PI Anti-Drift (ASRC)",
+      "Volume Dual estilo Samsung One UI: volume físico AVRCP bidirecional por caixa (sincronizado com os botões + / - das JBLs), Volume Mestre Proporcional (Grupo), Igualar Volumes, Trim Digital (-18 a +6 dB) com soft-limiter, Mudo (HW), Solo e Fase 180°",
+      "Ponte Virtual FxSound em 1 clique (IPolicyConfig), Pulso de Sincronia (Metrônomo), VU meters L/R em tempo real, Presets salvos (com importação automática das configurações antigas de JblAudioSync) e execução contínua mesmo minimizado na bandeja"
     ]
   }
 }

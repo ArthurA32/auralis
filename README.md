@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.3.0-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.3.0" />
+    <img src="https://img.shields.io/badge/Release-v1.4.0-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.4.0" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64" />
@@ -62,7 +62,7 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo
 
 Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
-👉 **[Baixar Auralis v1.3.0 Oficial (`Auralis_Setup_x64.exe`)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.4.0 Oficial (`Auralis_Setup_x64.exe`)](https://github.com/ArthurA32/auralis/releases/latest)**
 
 - **Instalador Oficial Windows (`Auralis_Setup_x64.exe` — ~4,2 MB):**
   - Instala em `%LOCALAPPDATA%\Auralis` (sem pedir permissão de Administrador / UAC);
@@ -167,6 +167,15 @@ Realizamos uma bateria completa de testes wire-level em bancada com **Boombox 3,
 - **Monitoramento universal:** acompanha não apenas as suas caixas JBL via BLE `0x0057`, mas também **fones de ouvido e outros periféricos Bluetooth** conectados ao Windows (via `DEVPKEY_Bluetooth_Battery` nativo Win32 CfgMgr32 — zero PowerShell, < 2 ms).
 - **Notificação popup própria no canto inferior direito:** quando qualquer caixa ou fone atingir o limite configurado (padrão **20%**, ajustável entre 10% e 30%), o próprio Auralis abre uma notificação flutuante discreta com som no canto inferior direito (estilo notificação do Windows, sem depender da Central de Ações nem do Assistente de Foco), avisando o **nome exato do dispositivo** e a **porcentagem** recomendando carregar — pausando ao passar o mouse e liberando 100% da RAM ao fechar.
 
+### 6. 🎚️ Audio Sync Integrado (Multi-Saída WASAPI + Delay 1 ms + Volume Dual AVRCP)
+- **Toca caixas de protocolos diferentes ao mesmo tempo:** ligue, por exemplo, a **Xtreme 4 + Flip 7 em Auracast** e a **Boombox 3 solo** no Bluetooth do Windows e sincronize o áudio nas **3 caixas simultaneamente** sem atraso nem eco!
+- **Motor DSP Lock-Free em Rust puro (`crates/jbl-audio-sync`):**
+  - Captura **WASAPI Loopback** com *Silence Render Client* (relógio travado a 100 pkt/s mesmo em pausas);
+  - **Equalizador de Delay independente (1 ms, faixa `±500` ou `±1000 ms`)** com *Crossfade Cosseno Dual-Tap de 15 ms* (zero estalos ao arrastar ou ajustar pelas setas `← / →`), interpolação **Hermite 4-pontos** (`48 kHz ↔ 44.1 kHz`) e **Controlador PI Anti-Drift (ASRC)**;
+  - **Pulso de Sincronia (Metrônomo)** integrado para calibrar o atraso de ouvido em segundos;
+  - **Volume Dual estilo Samsung One UI:** volume físico **AVRCP** individual bidirecional por caixa (sincronizado com os botões `+ / -` das JBLs), **Volume Mestre Proporcional**, **Trim Digital (`-18` a `+6 dB`)** com *soft-limiter*, **Mudo (HW)**, **Solo** e **Fase 180°**;
+  - **Ponte Virtual FxSound em 1 clique** via `IPolicyConfig::SetEndpointVisibility` + **Presets salvos** — e continua tocando normalmente mesmo quando o Auralis é minimizado para a bandeja!
+
 ---
 
 ## 🛠️ Arquitetura Técnica
@@ -174,7 +183,8 @@ Realizamos uma bateria completa de testes wire-level em bancada com **Boombox 3,
 ```text
 auralis/
 ├── crates/
-│   ├── jbl-core/      # Engine pura em Rust: WinRT BLE/GATT, parser 0x0057, framing 0xAA, CRC-16 e 3 motores de EQ
+│   ├── jbl-core/       # Engine pura em Rust: WinRT BLE/GATT, parser 0x0057 + 0xFDDF, framing 0xAA + P4 00 DD, CRC-16 e motores de EQ
+│   ├── jbl-audio-sync/ # Motor WASAPI multi-saída: Loopback, DelayRingBuffer Lock-Free, Hermite, Anti-Drift PI e AVRCP Dual Volume
 │   ├── jbl-cli/       # CLI de diagnóstico e validação empírica em hardware real
 │   └── jbl-desktop/   # Aplicativo Auralis (Tauri v2, Auto-Updater GitHub SHA-256 e interface Hi-Fi)
 ├── docs/

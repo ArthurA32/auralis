@@ -43,7 +43,7 @@
 
       <div class="topbar-actions">
         <button class="btn-chip update-btn" id="updateCheckBtn" title="Verificar atualizações no GitHub">
-          <span id="updateCheckLabel">v1.2.0</span>
+          <span id="updateCheckLabel">v1.4.0</span>
         </button>
         <button class="btn-icon" id="refreshAllBtn" title="Atualizar lista de caixas" aria-label="Atualizar">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -69,11 +69,30 @@
       </div>
     </header>
 
+    <!-- Seletor de Modo Compacto: Caixas & BLE vs Audio Sync -->
+    <nav class="dock-mode-bar" role="tablist" aria-label="Modos do Auralis">
+      <button class="dock-mode-tab active" id="tabSpeakersBtn" role="tab" aria-selected="true" data-mode="speakers">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="5" y="2" width="14" height="20" rx="3" />
+          <circle cx="12" cy="14" r="4" />
+          <line x1="12" y1="6" x2="12.01" y2="6" />
+        </svg>
+        <span>Caixas &amp; BLE</span>
+      </button>
+      <button class="dock-mode-tab" id="tabAudioSyncBtn" role="tab" aria-selected="false" data-mode="audiosync">
+        <span class="dot hidden" id="navSyncDot"></span>
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 12h3l2-6 4 12 3-8 2 2h6" />
+        </svg>
+        <span>Audio Sync</span>
+      </button>
+    </nav>
+
     <!-- Toast flutuante interno -->
     <div id="toast" class="toast hidden"></div>
 
-    <!-- Corpo rolável do Painel Compacto Dock -->
-    <main class="dock-main">
+    <!-- Corpo rolável do Painel Compacto Dock (ABA 1: CAIXAS & BLE) -->
+    <main class="dock-main" id="viewSpeakers">
       <!-- 1. SELETOR RÁPIDO DAS CAIXAS (PÍLULAS COM FOTO REAL 3D) -->
       <section class="dock-section">
         <div class="section-head">
@@ -198,6 +217,193 @@
           <span class="section-hint" id="peripheralsHint">Conectados agora</span>
         </div>
         <div id="otherPeripheralsGrid" class="peripherals-list"></div>
+      </section>
+    </main>
+
+    <!-- ABA 2: AUDIO SYNC (ROTEADOR MULTI-CAIXA WASAPI + DELAY 1MS + AVRCP DUAL) -->
+    <main class="dock-main hidden" id="viewAudioSync">
+      <!-- Cabeçalho de controle principal -->
+      <section class="dock-card sync-control-card">
+        <div class="sync-head">
+          <div>
+            <div class="card-title">Audio Sync <span class="badge gold" id="syncRunBadge">Parado</span></div>
+            <div class="card-sub">Multi-saída WASAPI · Delay 1 ms · Volume AVRCP</div>
+          </div>
+          <button class="btn-ghost btn-xs" id="syncRefreshBtn" title="Atualizar dispositivos WASAPI/Bluetooth">Atualizar</button>
+        </div>
+        <div class="sync-main-actions">
+          <button class="btn-sync-start flex-1" id="syncToggleBtn">▶ Iniciar Roteamento</button>
+        </div>
+        <div class="sync-error-banner hidden" id="syncErrorBanner">
+          <span id="syncErrorText"></span>
+          <button class="btn-ghost btn-xs" id="syncCloseErrBtn">Fechar</button>
+        </div>
+      </section>
+
+      <!-- Banner inteligente Ponte Virtual / FxSound -->
+      <section class="dock-card sync-bridge-card" id="syncBridgeCard">
+        <div class="sync-bridge-head">
+          <span class="sync-bridge-title" id="syncBridgeTitle">Ponte Virtual</span>
+          <button class="btn-ghost btn-xs" id="syncOpenFxSoundBtn" title="Abrir FxSound no Windows">Abrir FxSound</button>
+        </div>
+        <div class="sync-bridge-sub" id="syncBridgeSub">Verificando pontes de áudio virtuais...</div>
+        <div class="sync-bridge-row">
+          <select class="sync-select flex-1" id="syncBridgeSelect"></select>
+          <button class="btn-secondary btn-xs" id="syncEnableBridgeBtn">Ativar (1 Clique)</button>
+        </div>
+      </section>
+
+      <!-- Card 1: Entrada de Áudio (Loopback / FxSound) -->
+      <section class="dock-card sync-card">
+        <div class="sync-card-head">
+          <span class="sync-step-label accent-sage">1. Entrada de Áudio</span>
+          <span class="sync-pill-status" id="syncInputStatus">Parado</span>
+        </div>
+        <select class="sync-select" id="syncInputSelect"></select>
+        <div class="vu-stack">
+          <div class="vu-row">
+            <span class="vu-ch">L</span>
+            <div class="vu-track"><div class="vu-fill sage" id="syncVuInL" style="width: 0%"></div></div>
+          </div>
+          <div class="vu-row">
+            <span class="vu-ch">R</span>
+            <div class="vu-track"><div class="vu-fill sage" id="syncVuInR" style="width: 0%"></div></div>
+          </div>
+        </div>
+        <div class="sync-warn-box hidden" id="syncInputWarning"></div>
+      </section>
+
+      <!-- Card 2: Equalizador de Delay (1 ms + Crossfade + Metrônomo) -->
+      <section class="dock-card sync-card">
+        <div class="sync-card-head">
+          <span class="sync-step-label accent-gold">2. Equalizador de Delay</span>
+          <label class="sync-inline-check" title="Expandir faixa do slider para ±1000 ms">
+            <input type="checkbox" id="syncWideRangeCheck" />
+            <span>±1000 ms</span>
+          </label>
+        </div>
+
+        <div class="sync-delay-display" id="syncDelayDisplay">SINCRONIZADO · 0 ms</div>
+
+        <div class="sync-slider-labels">
+          <span class="lbl-b">◀ Atrasa Caixa B</span>
+          <span class="lbl-a">Atrasa Caixa A ▶</span>
+        </div>
+        <input class="sync-range" type="range" id="syncOffsetSlider" min="-500" max="500" step="1" value="0" />
+
+        <div class="sync-nudge-grid" id="syncNudgeGrid">
+          <button class="btn-nudge" data-delta="-50">-50</button>
+          <button class="btn-nudge" data-delta="-10">-10</button>
+          <button class="btn-nudge" data-delta="-5">-5</button>
+          <button class="btn-nudge" data-delta="-1">-1</button>
+          <button class="btn-nudge zero" data-delta="0">0 ms</button>
+          <button class="btn-nudge" data-delta="1">+1</button>
+          <button class="btn-nudge" data-delta="5">+5</button>
+          <button class="btn-nudge" data-delta="10">+10</button>
+          <button class="btn-nudge" data-delta="50">+50</button>
+        </div>
+
+        <div class="sync-manual-row">
+          <span class="sync-hint-mini">Setas ←/→ (Shift=10ms)</span>
+          <div class="sync-manual-box">
+            <input class="sync-num-input" type="number" id="syncManualOffset" min="-1000" max="1000" step="1" value="0" />
+            <button class="btn-ghost btn-xs" id="syncManualApplyBtn">Ir</button>
+          </div>
+        </div>
+
+        <div class="sync-pulse-box">
+          <button class="btn-pulse" id="syncPulseBtn">○ Pulso de Sincronia (Metrônomo)</button>
+          <label class="sync-inline-check">
+            <input type="checkbox" id="syncMuteMusicPulseCheck" checked />
+            <span>Silenciar música durante pulso</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Card 3: Volume Dual AVRCP (Estilo Samsung One UI) -->
+      <section class="dock-card sync-card">
+        <div class="sync-card-head">
+          <span class="sync-step-label accent-sage">3. Volume Mestre (Grupo · AVRCP)</span>
+          <button class="btn-ghost btn-xs" id="syncEqualizeVolBtn" title="Igualar volume das duas caixas">Igualar</button>
+        </div>
+        <div class="sync-vol-row">
+          <input class="sync-range flex-1" type="range" id="syncMasterVolSlider" min="0" max="100" step="1" value="50" />
+          <span class="sync-val-pill" id="syncMasterVolVal">50%</span>
+        </div>
+      </section>
+
+      <!-- Canal A -->
+      <section class="dock-card sync-channel-card ch-a">
+        <div class="sync-card-head">
+          <span class="sync-step-label accent-gold">Caixa A</span>
+          <span class="sync-delay-badge ch-a" id="syncDelayBadgeA">Delay: +0 ms</span>
+        </div>
+        <select class="sync-select" id="syncOutASelect"></select>
+        <div class="vu-stack">
+          <div class="vu-row"><span class="vu-ch">L</span><div class="vu-track"><div class="vu-fill gold" id="syncVuAL" style="width: 0%"></div></div></div>
+          <div class="vu-row"><span class="vu-ch">R</span><div class="vu-track"><div class="vu-fill gold" id="syncVuAR" style="width: 0%"></div></div></div>
+        </div>
+        <div class="sync-control-grid">
+          <span class="sync-lbl">Vol. Caixa (AVRCP)</span>
+          <input class="sync-range" type="range" id="syncHwVolASlider" min="0" max="100" step="1" value="50" />
+          <span class="sync-val-pill" id="syncHwVolAVal">50%</span>
+        </div>
+        <div class="sync-control-grid trim">
+          <span class="sync-lbl">Trim Digital</span>
+          <input class="sync-range" type="range" id="syncTrimASlider" min="-18" max="6" step="0.5" value="0" />
+          <span class="sync-val-pill" id="syncTrimAVal">0.0 dB</span>
+          <button class="btn-ghost btn-xxs" id="syncTrimResetA">0dB</button>
+        </div>
+        <div class="sync-chip-row">
+          <button class="sync-chip" id="syncMuteABtn">Mudo (HW)</button>
+          <button class="sync-chip" id="syncSoloABtn">Solo</button>
+          <button class="sync-chip" id="syncPhaseABtn">Fase 180°</button>
+        </div>
+        <div class="sync-tele-bar" id="syncTeleA">Parado</div>
+      </section>
+
+      <!-- Canal B -->
+      <section class="dock-card sync-channel-card ch-b">
+        <div class="sync-card-head">
+          <span class="sync-step-label accent-steel">Caixa B</span>
+          <span class="sync-delay-badge ch-b" id="syncDelayBadgeB">Delay: +0 ms</span>
+        </div>
+        <select class="sync-select" id="syncOutBSelect"></select>
+        <div class="vu-stack">
+          <div class="vu-row"><span class="vu-ch">L</span><div class="vu-track"><div class="vu-fill steel" id="syncVuBL" style="width: 0%"></div></div></div>
+          <div class="vu-row"><span class="vu-ch">R</span><div class="vu-track"><div class="vu-fill steel" id="syncVuBR" style="width: 0%"></div></div></div>
+        </div>
+        <div class="sync-control-grid">
+          <span class="sync-lbl">Vol. Caixa (AVRCP)</span>
+          <input class="sync-range" type="range" id="syncHwVolBSlider" min="0" max="100" step="1" value="50" />
+          <span class="sync-val-pill" id="syncHwVolBVal">50%</span>
+        </div>
+        <div class="sync-control-grid trim">
+          <span class="sync-lbl">Trim Digital</span>
+          <input class="sync-range" type="range" id="syncTrimBSlider" min="-18" max="6" step="0.5" value="0" />
+          <span class="sync-val-pill" id="syncTrimBVal">0.0 dB</span>
+          <button class="btn-ghost btn-xxs" id="syncTrimResetB">0dB</button>
+        </div>
+        <div class="sync-chip-row">
+          <button class="sync-chip" id="syncMuteBBtn">Mudo (HW)</button>
+          <button class="sync-chip" id="syncSoloBBtn">Solo</button>
+          <button class="sync-chip" id="syncPhaseBBtn">Fase 180°</button>
+        </div>
+        <div class="sync-tele-bar" id="syncTeleB">Parado</div>
+      </section>
+
+      <!-- Card 4: Presets & Rodapé -->
+      <section class="dock-card sync-card">
+        <div class="sync-card-head">
+          <span class="sync-step-label">4. Presets Salvos</span>
+        </div>
+        <select class="sync-select" id="syncPresetSelect"></select>
+        <div class="sync-preset-actions">
+          <button class="btn-secondary btn-xs flex-1" id="syncLoadPresetBtn">Carregar</button>
+          <button class="btn-primary btn-xs flex-1" id="syncSavePresetBtn">Salvar Atual</button>
+          <button class="btn-ghost btn-xs" id="syncDeletePresetBtn">Excluir</button>
+        </div>
+        <div class="sync-footer-status" id="syncFooterStatus">Pronto.</div>
       </section>
     </main>
 
@@ -327,5 +533,6 @@
   </div>
 
   <script src="app.js"></script>
+  <script src="audio_sync.js"></script>
 </body>
 </html>
