@@ -111,6 +111,11 @@ pub fn parse_harman_mfg_0057(data: &[u8]) -> Option<HarmanAdvData> {
     }
 
     let pid = u16::from_le_bytes([data[0], data[1]]);
+    // Rejeita beacons auxiliares nao-produto (ex.: extended adv de Auracast da Xtreme 4 com PID 0x0000)
+    // e dispositivos 0x0057 fora do catalogo oficial JBL Portable (igual DeviceUtils.isSupportedPid no APK).
+    if pid == 0 || lookup_product(pid).is_none() {
+        return None;
+    }
     let mid = data[2];
     let flags = data[3];
 
@@ -474,5 +479,16 @@ mod tests {
         pkt_bb3.extend_from_slice(&0x206Du16.to_le_bytes());
         pkt_bb3.extend_from_slice(&0x0000u16.to_le_bytes());
         assert!(parse_harman_service_data_fddf(&pkt_bb3).is_none());
+    }
+
+    #[test]
+    fn rejects_auxiliary_pid_0000_and_unknown_0057_beacons() {
+        // Beacon auxiliar real da Xtreme 4 em Auracast (PID 0x0000, MAC Classic 20:18:5B:7B:C9:F9)
+        let aux_zero = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert!(parse_harman_mfg_0057(&aux_zero).is_none());
+
+        // Qualquer outro dispositivo 0x0057 fora do catalogo JBL Portable (ex.: soundbar/TV/fone)
+        let unknown_pid = [0x99, 0x99, 0x01, 0x3c, 0x00, 0x00, 0x11, 0x22];
+        assert!(parse_harman_mfg_0057(&unknown_pid).is_none());
     }
 }

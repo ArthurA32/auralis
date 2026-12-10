@@ -333,6 +333,11 @@ fn merge_saved_into(target: &mut SavedSpeaker, incoming: SavedSpeaker) {
 fn deduplicate_saved(list: &mut Vec<SavedSpeaker>) -> bool {
     let orig_len = list.len();
     let mut changed = false;
+    // Remove fantasmas legados (ex.: beacon auxiliar Auracast da Xtreme 4 com PID 0x0000)
+    list.retain(|sv| sv.pid != 0 && lookup_product(sv.pid).is_some());
+    if list.len() != orig_len {
+        changed = true;
+    }
     for sv in list.iter_mut() {
         if sv.classic_mac_crc.unwrap_or(0) == 0 {
             if let Some(crc) = compute_crc_from_classic(sv.classic_mac.as_deref()) {
@@ -3769,6 +3774,22 @@ mod tests {
         assert_eq!(list[0].name, "JBL Flip 7 de Arthur.");
         assert_eq!(list[0].last_battery_percent, Some(100));
         assert_eq!(list[0].classic_mac_crc, Some(0x8F4A));
+    }
+
+    #[test]
+    fn purges_phantom_pid_0000_entries_from_saved_devices() {
+        let mut phantom = mk_flip7_saved("20:18:5B:7B:C9:F9", "JBL Unknown (0x0000)", None);
+        phantom.pid = 0;
+        phantom.classic_mac = None;
+        phantom.slug = "pid_0000".to_string();
+
+        let mut list = vec![
+            mk_flip7_saved("55:B9:AC:C0:2D:37", "JBL Flip 7 de Arthur.", Some(100)),
+            phantom,
+        ];
+        assert!(deduplicate_saved(&mut list));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].pid, 0x2107);
     }
 
     #[test]
