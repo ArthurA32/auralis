@@ -5,6 +5,10 @@
 <h1 align="center">Auralis — Controle Acústico Bluetooth &amp; Audio Sync para Windows</h1>
 
 <p align="center">
+  <strong>🇧🇷 Português (Brasil)</strong> &nbsp;•&nbsp; <a href="README.en.md">🇺🇸 English</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Release-v1.4.0-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.4.0" />
   </a>
@@ -98,6 +102,9 @@ Baixe o **Instalador Universal Oficial** diretamente pela página de Releases do
   - Também é o único pacote baixado e aplicado automaticamente pelo **Auto-Updater** (`/UPDATE /AUTO_RESTART`) nas duas arquiteturas.
 - **Consumo mínimo de RAM em segundo plano:** ao fechar a janela, o Auralis encerra o processo gráfico WebView2 por completo e mantém apenas o núcleo leve em Rust na bandeja (~6–10 MB de RAM) — mantendo ativos tanto o monitor de bateria quanto o motor **Audio Sync**.
 - **Requisitos:** Windows 10/11 (**x64** ou **ARM64**) com adaptador Bluetooth 4.0+ / 5.x (validado em Intel AX210 x64 e Qualcomm Snapdragon 7c Gen 2 ARM64).
+
+> 🛡️ **Aviso sobre o Windows SmartScreen:** por ser um projeto gratuito e independente sem certificado comercial pago, o Windows pode exibir a tela azul *"O Windows protegeu o computador"* no primeiro uso (*Mais informações → Executar assim mesmo*). **100% do código-fonte está aberto neste repositório** para auditoria ou compilação própria, e você pode conferir o hash oficial do instalador:
+> - **`Auralis_Setup_Universal.exe` (v1.4.0) SHA-256:** `9E1E9E171582F7D95F532E416A182D6E1A5AF495BFDB34EF9B97105BDE2F27CA`
 
 ---
 
