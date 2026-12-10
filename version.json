@@ -1,15 +1,15 @@
 {
   "x64": {
-    "version": "1.1.5",
-    "build": 7,
+    "version": "1.1.6",
+    "build": 8,
     "target": "Windows x64 Nativo",
     "releaseDate": "2026-12-10",
     "changelog": [
-      "HOTFIX CRÍTICO: restaurado WriteWithoutResponse prioritário na characteristic Harman TX 0002 (corrige falha ao desligar e reiniciar PartyBoost na Boombox 3)",
-      "Sessão BLE ativa agora 100% blindada: abrir outra caixa em grupo (ex.: Xtreme 4) ou erro de comando NUNCA mais fecha a sessão BLE aberta da Boombox 3",
-      "Removido o poller BLE paralelo de caixas secundárias em segundo plano para eliminar colisões de rádio no adaptador Intel AX210 (mantido poll leve de 90s somente na sessão aberta fora de grupo)",
-      "Gravação automática de log diagnóstico em disco (%APPDATA%\\Auralis\\auralis.log) com rotação automática em 512 KB",
-      "Mantidas todas as melhorias validadas: filtro DEVPKEY_Device_IsConnected (fim do alerta falso de fones desconectados), memória de grupo do Multi-Caixas e visualização de EQ em grupo"
+      "Novo motor BLE multi-sessão simultânea (HashMap por identidade canônica): mantém túneis abertos ao mesmo tempo para Boombox 3, Xtreme 4 e Flip 7 sem fechar uma caixa para controlar outra",
+      "Auracast 100% ao vivo validado em bancada (Xtreme 4 + Flip 7 com áudio tocando): bateria real, EQ de 5 e 7 bandas e ligar/desligar grupo completo 100% via software no PC",
+      "Novos comandos em 1 clique no Multi-Caixas: Conectar Grupo Completo (abre túneis simultâneos + disparo sequencial com 600ms que evita conflito Master+Master e cliques extras) e Desligar Grupo Completo (ordem Slave -> Master)",
+      "Detecção nativa de RO_E_CLOSED (HRESULT 0x80000013) em gatt.rs: limpa handles encerrados pelo firmware PartyBoost da JBL sem derrubar as caixas da aba Multi-Caixas e exibe aviso transparente (sem erro técnico bruto)",
+      "Poller de bateria de 90s atualizado para também ler bateria real ao vivo durante grupos Auracast, preservando isolamento total em PartyBoost e filtro DEVPKEY_Device_IsConnected para periféricos Windows"
     ]
   }
 }

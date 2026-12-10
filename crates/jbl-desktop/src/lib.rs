@@ -113,10 +113,20 @@ pub struct SpeakerDetailDto {
     pub advanced_7band_eq: Option<Advanced7BandEqState>,
     pub gatt_session_open: bool,
     pub group_locked: bool,
+    pub partyboost_firmware_locked: bool,
     pub online: bool,
     pub is_a2dp_connected: bool,
     pub is_ble_connectable: bool,
     pub auracast_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiGroupResult {
+    pub protocol: String,
+    pub succeeded: Vec<String>,
+    pub firmware_locked: Vec<String>,
+    pub failed: Vec<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,6 +164,7 @@ pub struct SnapshotDto {
     pub speakers: Vec<SpeakerCardDto>,
     pub other_peripherals: Vec<BtPeripheralBattery>,
     pub active_ble_mac: Option<String>,
+    pub open_session_macs: Vec<String>,
     pub dismissed_count: usize,
     pub logs: Vec<WireLogEntry>,
 }
@@ -162,6 +173,7 @@ struct ActiveSession {
     ble_mac: String,
     pid: u16,
     mid: u8,
+    auracast_active: bool,
     session: JblSpeakerSession,
     last_info: SpeakerDevInfo,
     last_simple_eq: Option<SimpleEqState>,
@@ -179,7 +191,11 @@ struct GroupMemberMemory {
 
 pub struct AppState {
     scanner: Arc<StdMutex<Option<ContinuousBleScanner>>>,
-    active: TokioMutex<Option<ActiveSession>>,
+    /// Multi-sessao BLE simultanea indexada pela chave canonica da caixa (validado em bancada:
+    /// Boombox 3 + Xtreme 4 e Xtreme 4 + Flip 7 suportam 2+ tuneis BLE abertos ao mesmo tempo).
+    sessions: TokioMutex<HashMap<String, ActiveSession>>,
+    /// Chave canonica da ultima caixa em foco no painel Controle & EQ.
+    focused_key: StdMutex<Option<String>>,
     saved: StdMutex<Vec<SavedSpeaker>>,
     saved_path: PathBuf,
     settings: StdMutex<AppSettings>,
@@ -189,7 +205,7 @@ pub struct AppState {
     other_peripherals: StdMutex<Vec<BtPeripheralBattery>>,
     /// Memoria de caixas atualmente em grupo PartyBoost/Auracast para nao sumirem quando o BLE silencia.
     group_members: StdMutex<HashMap<String, GroupMemberMemory>>,
-    /// Ultima leitura de bateria na sessao GATT aberta.
+    /// Ultima leitura de bateria nas sessoes GATT abertas.
     last_active_batt_poll: StdMutex<Option<Instant>>,
     /// Mapa dispositivo -> ultimo % alertado (histerese anti-spam para notificacoes de bateria baixa).
     alerted_batteries: StdMutex<HashMap<String, u8>>,
@@ -392,7 +408,8 @@ impl AppState {
 
         Self {
             scanner: Arc::new(StdMutex::new(None)),
-            active: TokioMutex::new(None),
+            sessions: TokioMutex::new(HashMap::new()),
+            focused_key: StdMutex::new(None),
             saved: StdMutex::new(saved),
             saved_path,
             settings: StdMutex::new(settings),
@@ -774,12 +791,29 @@ impl AppState {
             .unwrap_or_default();
 
         let now_ms = now_epoch_ms();
-        let active_guard = self.active.lock().await;
-        let active_ble_mac = active_guard.as_ref().map(|a| a.ble_mac.clone());
-        let active_info = active_guard
-            .as_ref()
-            .map(|a| (a.ble_mac.clone(), a.pid, a.last_info.clone()));
-        drop(active_guard);
+        let focused_key = self.focused_key.lock().ok().and_then(|g| g.clone());
+        let sessions_guard = self.sessions.lock().await;
+        let open_sessions_meta: Vec<(String, String, u16, bool, SpeakerDevInfo)> = sessions_guard
+            .iter()
+            .map(|(k, a)| {
+                (
+                    k.clone(),
+                    a.ble_mac.clone(),
+                    a.pid,
+                    a.auracast_active,
+                    a.last_info.clone(),
+                )
+            })
+            .collect();
+        let open_session_macs: Vec<String> = sessions_guard
+            .values()
+            .map(|a| a.ble_mac.clone())
+            .collect();
+        let active_ble_mac = focused_key
+            .as_deref()
+            .and_then(|fk| sessions_guard.get(fk).map(|a| a.ble_mac.clone()))
+            .or_else(|| open_session_macs.first().cloned());
+        drop(sessions_guard);
 
         let saved_list = self.saved.lock().map(|g| g.clone()).unwrap_or_default();
         let mut cards: Vec<SpeakerCardDto> = Vec::new();
@@ -814,10 +848,9 @@ impl AppState {
                 &sp.ble_mac,
             );
 
-            let is_open = active_info
-                .as_ref()
-                .map(|(amac, apid, ainfo)| {
-                    same_identity(
+            let open_match = open_sessions_meta.iter().find(|(sk, amac, apid, _, ainfo)| {
+                sk == &canon_key
+                    || same_identity(
                         *apid,
                         compute_crc_from_classic(ainfo.classic_mac.as_deref()),
                         ainfo.classic_mac.as_deref(),
@@ -827,23 +860,15 @@ impl AppState {
                         live_classic,
                         &sp.ble_mac,
                     )
-                })
-                .unwrap_or(false);
-
-            let active_batt: Option<BatteryReading> = if is_open {
-                active_info.as_ref().and_then(|(_, _, i)| i.battery)
-            } else {
-                None
-            };
-            let active_role = if is_open {
-                active_info.as_ref().and_then(|(_, _, i)| i.role)
-            } else {
-                None
-            };
+            });
+            let is_open = open_match.is_some();
+            let active_batt: Option<BatteryReading> = open_match.and_then(|(_, _, _, _, i)| i.battery);
+            let active_role = open_match.and_then(|(_, _, _, _, i)| i.role);
+            let active_ac = open_match.map(|(_, _, _, ac, _)| *ac).unwrap_or(false);
 
             // Sincroniza memoria de grupo com o anuncio BLE / sessao ativa
             let raw_role = active_role.unwrap_or(sp.adv.role);
-            let raw_ac = sp.adv.adv_auracast_active;
+            let raw_ac = sp.adv.adv_auracast_active || active_ac;
             self.record_group_state(&canon_key, raw_role, raw_ac, false);
             let group_mem = self.fresh_group_memory(&canon_key);
             let eff_role = if matches!(raw_role, DeviceRole::Master | DeviceRole::Slave) {
@@ -946,10 +971,9 @@ impl AppState {
                 sv.classic_mac.as_deref(),
                 &sv.ble_mac,
             );
-            let is_open = active_info
-                .as_ref()
-                .map(|(amac, apid, ainfo)| {
-                    same_identity(
+            let open_match = open_sessions_meta.iter().find(|(sk, amac, apid, _, ainfo)| {
+                sk == &canon_key
+                    || same_identity(
                         *apid,
                         compute_crc_from_classic(ainfo.classic_mac.as_deref()),
                         ainfo.classic_mac.as_deref(),
@@ -959,8 +983,8 @@ impl AppState {
                         sv.classic_mac.as_deref(),
                         &sv.ble_mac,
                     )
-                })
-                .unwrap_or(false);
+            });
+            let is_open = open_match.is_some();
             let is_a2dp = sv
                 .classic_mac
                 .as_ref()
@@ -973,23 +997,24 @@ impl AppState {
 
             let group_mem = self.fresh_group_memory(&canon_key);
             let in_mem_group = group_mem.is_some();
-            let active_role = if is_open {
-                active_info
-                    .as_ref()
-                    .and_then(|(_, _, i)| i.role)
-                    .unwrap_or(DeviceRole::Normal)
+            let active_role = if let Some((_, _, _, _, ref ainfo)) = open_match {
+                ainfo.role.unwrap_or(DeviceRole::Normal)
             } else if let Some(ref gm) = group_mem {
                 gm.role
             } else {
                 DeviceRole::Normal
             };
-            let eff_ac = group_mem
-                .as_ref()
-                .map(|g| g.auracast_active)
-                .unwrap_or(false);
+            let eff_ac = open_match.map(|(_, _, _, ac, _)| *ac).unwrap_or(false)
+                || group_mem
+                    .as_ref()
+                    .map(|g| g.auracast_active)
+                    .unwrap_or(false);
+            let open_batt = open_match.and_then(|(_, _, _, _, i)| i.battery);
 
             cards.push(SpeakerCardDto {
-                ble_mac: sv.ble_mac.clone(),
+                ble_mac: open_match
+                    .map(|(_, amac, _, _, _)| amac.clone())
+                    .unwrap_or_else(|| sv.ble_mac.clone()),
                 ble_address_is_random: true,
                 classic_mac: sv.classic_mac.clone(),
                 classic_mac_crc: sv.classic_mac_crc,
@@ -1000,7 +1025,7 @@ impl AppState {
                 slug: sv.slug.clone(),
                 color: sv.color.clone(),
                 image_path: resolve_speaker_image(&sv.slug, sv.mid),
-                rssi_dbm: if in_mem_group || is_a2dp { -65 } else { -100 },
+                rssi_dbm: if is_open || in_mem_group || is_a2dp { -65 } else { -100 },
                 online: is_open || is_a2dp || in_mem_group,
                 is_ble_connectable: is_open,
                 is_a2dp_connected: is_a2dp,
@@ -1010,8 +1035,8 @@ impl AppState {
                 supports_partyboost: sv.supports_partyboost,
                 supports_auracast: sv.supports_auracast,
                 eq_engine: sv.eq_engine,
-                battery_percent: sv.last_battery_percent,
-                battery_charging: sv.last_charging,
+                battery_percent: open_batt.map(|b| b.percent).or(sv.last_battery_percent),
+                battery_charging: open_batt.map(|b| b.charging).or(sv.last_charging),
                 battery_coarse_3bit: None,
                 firmware: sv.last_firmware.clone(),
             });
@@ -1070,6 +1095,7 @@ impl AppState {
             speakers: cards,
             other_peripherals,
             active_ble_mac,
+            open_session_macs,
             dismissed_count,
             logs,
         }
@@ -1192,6 +1218,98 @@ fn find_known_meta(state: &AppState, ble_mac: &str) -> (String, bool, Option<u16
     (ble_mac.to_uppercase(), true, None, 0x01, None, None)
 }
 
+fn partyboost_firmware_lock_message(speaker_name: &str) -> String {
+    format!(
+        "O firmware PartyBoost da JBL em {speaker_name} encerrou o canal BLE ao iniciar o áudio em grupo (ADV_NONCONN / RO_E_CLOSED). Isso é uma limitação do software da própria JBL no Windows — não é falha do Auralis. Para encerrar o PartyBoost com áudio tocando, pressione o botão físico PartyBoost na caixa (no modo Auracast o controle segue 100% pelo PC)."
+    )
+}
+
+fn should_poll_session_battery(role: Option<DeviceRole>, auracast_active: bool) -> bool {
+    if auracast_active {
+        // Validado no Teste #7B: no Auracast os túneis BLE sobrevivem 100% durante áudio!
+        return true;
+    }
+    !matches!(role, Some(DeviceRole::Master) | Some(DeviceRole::Slave))
+}
+
+fn find_session_key_in_map(
+    map: &HashMap<String, ActiveSession>,
+    ble_mac: &str,
+    known_pid: Option<u16>,
+    known_crc: Option<u16>,
+    known_classic: Option<&str>,
+) -> Option<String> {
+    if let Some(pid) = known_pid {
+        let ck = canonical_dismiss_key(pid, known_crc, known_classic, ble_mac);
+        if map.contains_key(&ck) {
+            return Some(ck);
+        }
+    }
+    map.iter()
+        .find(|(_, act)| {
+            act.ble_mac.eq_ignore_ascii_case(ble_mac)
+                || same_identity(
+                    act.pid,
+                    compute_crc_from_classic(act.last_info.classic_mac.as_deref()),
+                    act.last_info.classic_mac.as_deref(),
+                    &act.ble_mac,
+                    known_pid.unwrap_or(0),
+                    known_crc,
+                    known_classic,
+                    ble_mac,
+                )
+        })
+        .map(|(k, _)| k.clone())
+}
+
+fn handle_session_error_locked(
+    state: &AppState,
+    map: &mut HashMap<String, ActiveSession>,
+    key: &str,
+    err: &jbl_core::ControlError,
+) -> String {
+    let (ble_mac, speaker_name, is_auracast, in_group) = map
+        .get(key)
+        .map(|a| {
+            let name = a
+                .last_info
+                .name
+                .clone()
+                .or_else(|| lookup_product(a.pid).map(|s| s.model_name.to_string()))
+                .unwrap_or_else(|| a.ble_mac.clone());
+            let grp = matches!(
+                a.last_info.role,
+                Some(DeviceRole::Master) | Some(DeviceRole::Slave)
+            ) || a.auracast_active;
+            (a.ble_mac.clone(), name, a.auracast_active, grp)
+        })
+        .unwrap_or_else(|| (key.to_string(), key.to_string(), false, false));
+
+    if err.is_session_dead() {
+        if let Some(dead) = map.remove(key) {
+            dead.session.close();
+        }
+        if in_group && !is_auracast {
+            let msg = partyboost_firmware_lock_message(&speaker_name);
+            state.push_log(
+                "INFO",
+                &ble_mac,
+                format!("Túnel BLE fechado pelo firmware PartyBoost da JBL ({err}) — handle limpo, caixa preservada no grupo"),
+            );
+            return msg;
+        }
+        let msg = format!(
+            "{speaker_name} encerrou a conexão BLE ({err}). Clique novamente para reconectar."
+        );
+        state.push_log("ERR", &ble_mac, &msg);
+        return msg;
+    }
+
+    let msg = format!("{err}");
+    state.push_log("ERR", &ble_mac, &msg);
+    msg
+}
+
 fn build_detail_dto(state: &AppState, active: &ActiveSession) -> SpeakerDetailDto {
     let spec = lookup_product(active.pid);
     let model_name = spec
@@ -1202,7 +1320,7 @@ fn build_detail_dto(state: &AppState, active: &ActiveSession) -> SpeakerDetailDt
         .unwrap_or_else(|| format!("pid_{:04x}", active.pid));
     let color = jbl_core::catalog::color_name(active.pid, active.mid).to_string();
 
-    let (is_a2dp, auracast_active) = state
+    let (is_a2dp, scan_auracast) = state
         .scanner
         .lock()
         .ok()
@@ -1232,6 +1350,8 @@ fn build_detail_dto(state: &AppState, active: &ActiveSession) -> SpeakerDetailDt
         })
         .unwrap_or((false, false));
 
+    let auracast_active = active.auracast_active || scan_auracast;
+
     SpeakerDetailDto {
         ble_mac: active.ble_mac.clone(),
         pid: active.pid,
@@ -1248,6 +1368,7 @@ fn build_detail_dto(state: &AppState, active: &ActiveSession) -> SpeakerDetailDt
         advanced_7band_eq: active.last_adv7_eq.clone(),
         gatt_session_open: true,
         group_locked: false,
+        partyboost_firmware_locked: false,
         online: true,
         is_a2dp_connected: is_a2dp,
         is_ble_connectable: true,
@@ -1303,6 +1424,7 @@ async fn build_readonly_detail_dto(state: &AppState, ble_mac: &str) -> Result<Sp
 
     let in_group =
         matches!(card.role, DeviceRole::Master | DeviceRole::Slave) || card.auracast_active;
+    let locked = in_group && !card.is_ble_connectable;
 
     Ok(SpeakerDetailDto {
         ble_mac: card.ble_mac,
@@ -1319,7 +1441,8 @@ async fn build_readonly_detail_dto(state: &AppState, ble_mac: &str) -> Result<Sp
         advanced_eq: saved_match.as_ref().and_then(|s| s.last_adv_eq.clone()),
         advanced_7band_eq: saved_match.as_ref().and_then(|s| s.last_adv7_eq.clone()),
         gatt_session_open: false,
-        group_locked: in_group && !card.is_ble_connectable,
+        group_locked: locked,
+        partyboost_firmware_locked: locked && !card.auracast_active && card.supports_partyboost,
         online: card.online,
         is_a2dp_connected: card.is_a2dp_connected,
         is_ble_connectable: card.is_ble_connectable,
@@ -1327,48 +1450,44 @@ async fn build_readonly_detail_dto(state: &AppState, ble_mac: &str) -> Result<Sp
     })
 }
 
-async fn ensure_active_session<'a>(
+/// Garante uma sessão BLE GATT aberta para `ble_mac` dentro da `HashMap` multi-sessão.
+/// NUNCA fecha as sessões abertas de outras caixas (permite manter Boombox 3 + Xtreme 4 ou
+/// Xtreme 4 + Flip 7 abertas simultaneamente, exatamente como validado nos Testes #5, #6 e #7B).
+async fn ensure_session<'a>(
     state: &'a AppState,
     ble_mac: &str,
-) -> Result<tokio::sync::MutexGuard<'a, Option<ActiveSession>>, String> {
+) -> Result<(tokio::sync::MutexGuard<'a, HashMap<String, ActiveSession>>, String), String> {
     let (resolved_mac, is_random, known_pid, mid, known_classic, known_crc) =
         find_known_meta(state, ble_mac);
 
-    let mut guard = state.active.lock().await;
-    if let Some(ref act) = *guard {
-        let same_spk = act.ble_mac.eq_ignore_ascii_case(ble_mac)
-            || act.ble_mac.eq_ignore_ascii_case(&resolved_mac)
-            || same_identity(
-                act.pid,
-                compute_crc_from_classic(act.last_info.classic_mac.as_deref()),
-                act.last_info.classic_mac.as_deref(),
-                &act.ble_mac,
-                known_pid.unwrap_or(0),
-                known_crc,
-                known_classic.as_deref(),
-                &resolved_mac,
-            );
-        if same_spk {
-            // NUNCA descarta a sessao aberta com base em ConnectionStatus em cache do WinRT!
-            // Em PartyBoost (ADV_NONCONN_IND), esta sessao aberta e o unico canal para desligar o grupo.
-            return Ok(guard);
+    let mut guard = state.sessions.lock().await;
+    if let Some(existing_key) = find_session_key_in_map(
+        &guard,
+        &resolved_mac,
+        known_pid,
+        known_crc,
+        known_classic.as_deref(),
+    ) {
+        if let Ok(mut fk) = state.focused_key.lock() {
+            *fk = Some(existing_key.clone());
         }
+        return Ok((guard, existing_key));
     }
 
     let addr =
         parse_mac_str(&resolved_mac).ok_or_else(|| format!("MAC BLE invalido: {}", resolved_mac))?;
 
+    let open_count = guard.len();
     state.push_log(
         "INFO",
         &resolved_mac,
         format!(
-            "Abrindo conexao BLE GATT (PID={:?})...",
-            known_pid.map(|p| format!("0x{:04X}", p))
+            "Abrindo sessao BLE GATT (PID={:?}, {} outra(s) ativa(s))...",
+            known_pid.map(|p| format!("0x{:04X}", p)),
+            open_count
         ),
     );
 
-    // IMPORTANTE: abre a nova sessao ANTES de fechar a anterior!
-    // Assim, se a nova caixa (ex.: Xtreme 4 em grupo) recusar BLE, a sessao da Boombox 3 continua 100% VIVA!
     let mut session = JblSpeakerSession::connect(addr, is_random, known_pid)
         .await
         .map_err(|e| {
@@ -1384,12 +1503,6 @@ async fn ensure_active_session<'a>(
             return Err(format!("{e}"));
         }
     };
-
-    // Somente agora que a nova caixa respondeu com sucesso e que fechamos a sessao anterior
-    if let Some(old) = guard.take() {
-        state.push_log("INFO", &old.ble_mac, "Fechando sessao GATT anterior apos nova conexao bem-sucedida");
-        old.session.close();
-    }
 
     let resolved_pid = info.pid.or(known_pid).unwrap_or(0);
     let resolved_mid = info.mid.unwrap_or(mid);
@@ -1434,24 +1547,46 @@ async fn ensure_active_session<'a>(
         EqEngine::None => {}
     }
 
+    let eff_classic = info.classic_mac.as_deref().or(known_classic.as_deref());
+    let eff_crc = known_crc
+        .filter(|&c| c != 0)
+        .or_else(|| compute_crc_from_classic(eff_classic));
+    let canon_key = canonical_dismiss_key(resolved_pid, eff_crc, eff_classic, &resolved_mac);
+
+    let scan_auracast = state
+        .scanner
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.snapshot(BLE_TTL)))
+        .and_then(|list| {
+            list.into_iter().find(|sp| {
+                same_identity(
+                    resolved_pid,
+                    eff_crc,
+                    eff_classic,
+                    &resolved_mac,
+                    sp.adv.pid,
+                    sp.adv.classic_mac_crc,
+                    sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str()),
+                    &sp.ble_mac,
+                )
+            })
+        })
+        .map(|sp| sp.adv.adv_auracast_active)
+        .unwrap_or(false);
+
     state.upsert_from_gatt_info(&resolved_mac, resolved_pid, resolved_mid, &info);
     state.persist_eq_and_tone(
         &resolved_mac,
         resolved_pid,
-        info.classic_mac.as_deref().or(known_classic.as_deref()),
+        eff_classic,
         info.feedback_tone,
         simple_eq.as_ref(),
         adv_eq.as_ref(),
         adv7_eq.as_ref(),
     );
     if let Some(role) = info.role {
-        let ckey = canonical_dismiss_key(
-            resolved_pid,
-            known_crc,
-            info.classic_mac.as_deref().or(known_classic.as_deref()),
-            &resolved_mac,
-        );
-        state.record_group_state(&ckey, role, false, false);
+        state.record_group_state(&canon_key, role, scan_auracast, false);
     }
 
     state.push_log(
@@ -1470,18 +1605,29 @@ async fn ensure_active_session<'a>(
         *lp = Some(Instant::now());
     }
 
-    *guard = Some(ActiveSession {
-        ble_mac: resolved_mac.to_uppercase(),
-        pid: resolved_pid,
-        mid: resolved_mid,
-        session,
-        last_info: info,
-        last_simple_eq: simple_eq,
-        last_adv_eq: adv_eq,
-        last_adv7_eq: adv7_eq,
-    });
+    // Se por acaso havia entrada antiga sob outra chave de mesmo dispositivo, substitui sem tocar nas outras caixas
+    if let Some(old) = guard.insert(
+        canon_key.clone(),
+        ActiveSession {
+            ble_mac: resolved_mac.to_uppercase(),
+            pid: resolved_pid,
+            mid: resolved_mid,
+            auracast_active: scan_auracast,
+            session,
+            last_info: info,
+            last_simple_eq: simple_eq,
+            last_adv_eq: adv_eq,
+            last_adv7_eq: adv7_eq,
+        },
+    ) {
+        old.session.close();
+    }
 
-    Ok(guard)
+    if let Ok(mut fk) = state.focused_key.lock() {
+        *fk = Some(canon_key.clone());
+    }
+
+    Ok((guard, canon_key))
 }
 
 #[tauri::command]
@@ -1495,35 +1641,108 @@ async fn connect_speaker(
     state: State<'_, AppState>,
     ble_mac: String,
 ) -> Result<SpeakerDetailDto, String> {
-    let guard = ensure_active_session(&state, &ble_mac).await?;
-    let dto = build_detail_dto(&state, guard.as_ref().unwrap());
+    let (guard, key) = ensure_session(&state, &ble_mac).await?;
+    let dto = build_detail_dto(&state, guard.get(&key).unwrap());
     drop(guard);
     let _ = app.emit("speakers-updated", ());
     Ok(dto)
 }
 
 fn should_attempt_gatt_on_panel_open(card: &SpeakerCardDto) -> bool {
-    // Boombox 3 em Role=Master continua BLE conectavel (validado ao vivo!).
-    // Caixas em Role=Slave ou com is_ble_connectable=false abrem direto em modo visualizacao sem tocar na sessao ativa.
-    card.is_gatt_session_open
-        || (card.online && card.is_ble_connectable && card.role != DeviceRole::Slave)
+    // 1) Se já há sessão BLE aberta para esta caixa -> usa/valida sempre.
+    // 2) Em Auracast conectável -> abre GATT normalmente (validado no Teste #7B: sobrevive ao vivo!).
+    // 3) Em PartyBoost Master conectável -> tenta GATT; em PartyBoost Slave/ADV_NONCONN -> modo visualização instantâneo.
+    if card.is_gatt_session_open {
+        return true;
+    }
+    if !card.online || !card.is_ble_connectable {
+        return false;
+    }
+    card.auracast_active || card.role != DeviceRole::Slave
 }
 
-/// Abre o painel da caixa a partir de "Minhas Caixas" MESMO quando ela está bloqueada em grupo:
-/// - Se o BLE estiver disponível/conectável fora de grupo (ou sessão já aberta), usa a sessão GATT ao vivo;
-/// - Se estiver em grupo sem sessão aberta (ex.: Xtreme 4 em PartyBoost/Auracast),
-///   abre direto em modo visualização sem nunca encerrar a sessão BLE ativa de outra caixa.
+/// Abre o painel da caixa a partir de "Minhas Caixas" ou "Multi-Caixas" MESMO quando ela está em grupo:
+/// - Se já houver sessão aberta e estiver em PartyBoost, valida rapidamente se o firmware não fechou o túnel (`RO_E_CLOSED`);
+/// - Em Auracast, atualiza bateria e role ao vivo (túnel BLE sobrevive 100% durante áudio!);
+/// - Se o firmware PartyBoost da JBL fechou o BLE (`ADV_NONCONN` / `0x80000013`), abre instantaneamente em modo visualização com o EQ real salvo.
 #[tauri::command]
 async fn open_speaker_panel(
     app: AppHandle,
     state: State<'_, AppState>,
     ble_mac: String,
 ) -> Result<SpeakerDetailDto, String> {
+    let (resolved_mac, _, known_pid, _, known_classic, known_crc) =
+        find_known_meta(&state, &ble_mac);
+
+    // 1) Verifica primeiro se já existe sessão aberta na HashMap multi-sessão
+    {
+        let mut guard = state.sessions.lock().await;
+        if let Some(key) = find_session_key_in_map(
+            &guard,
+            &resolved_mac,
+            known_pid,
+            known_crc,
+            known_classic.as_deref(),
+        ) {
+            let (in_group, is_auracast) = guard
+                .get(&key)
+                .map(|a| {
+                    let grp = matches!(
+                        a.last_info.role,
+                        Some(DeviceRole::Master) | Some(DeviceRole::Slave)
+                    ) || a.auracast_active;
+                    (grp, a.auracast_active)
+                })
+                .unwrap_or((false, false));
+
+            let mut died = false;
+            if in_group {
+                if let Some(act) = guard.get_mut(&key) {
+                    match act.session.read_role().await {
+                        Ok(r) => {
+                            act.last_info.role = Some(r);
+                            if is_auracast {
+                                if let Ok(bat) = act.session.read_battery().await {
+                                    act.last_info.battery = Some(bat);
+                                    state.update_saved_battery(
+                                        &act.ble_mac,
+                                        act.pid,
+                                        known_crc,
+                                        act.last_info.classic_mac.as_deref(),
+                                        bat,
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) if e.is_session_dead() => {
+                            let _ = handle_session_error_locked(&state, &mut guard, &key, &e);
+                            died = true;
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+
+            if !died {
+                if let Some(act) = guard.get(&key) {
+                    if let Ok(mut fk) = state.focused_key.lock() {
+                        *fk = Some(key.clone());
+                    }
+                    let dto = build_detail_dto(&state, act);
+                    drop(guard);
+                    let _ = app.emit("speakers-updated", ());
+                    return Ok(dto);
+                }
+            }
+        }
+    }
+
+    // 2) Se não havia sessão viva, decide se abre nova sessão BLE (sem fechar nenhuma outra!)
     let snap = state.build_snapshot().await;
     let card_opt = snap
         .speakers
         .iter()
-        .find(|c| c.ble_mac.eq_ignore_ascii_case(&ble_mac))
+        .find(|c| c.ble_mac.eq_ignore_ascii_case(&ble_mac) || c.ble_mac.eq_ignore_ascii_case(&resolved_mac))
         .cloned();
 
     let should_try_gatt = card_opt
@@ -1532,9 +1751,9 @@ async fn open_speaker_panel(
         .unwrap_or(false);
 
     if should_try_gatt {
-        match ensure_active_session(&state, &ble_mac).await {
-            Ok(guard) => {
-                let dto = build_detail_dto(&state, guard.as_ref().unwrap());
+        match ensure_session(&state, &resolved_mac).await {
+            Ok((guard, key)) => {
+                let dto = build_detail_dto(&state, guard.get(&key).unwrap());
                 drop(guard);
                 let _ = app.emit("speakers-updated", ());
                 return Ok(dto);
@@ -1542,14 +1761,14 @@ async fn open_speaker_panel(
             Err(e) => {
                 state.push_log(
                     "INFO",
-                    &ble_mac,
+                    &resolved_mac,
                     format!("Abrindo em modo visualizacao (BLE indisponivel no momento: {e})"),
                 );
             }
         }
     }
 
-    let dto = build_readonly_detail_dto(&state, &ble_mac).await?;
+    let dto = build_readonly_detail_dto(&state, &resolved_mac).await?;
     let _ = app.emit("speakers-updated", ());
     Ok(dto)
 }
@@ -1558,16 +1777,56 @@ async fn open_speaker_panel(
 async fn refresh_active_speaker(
     app: AppHandle,
     state: State<'_, AppState>,
+    ble_mac: Option<String>,
 ) -> Result<Option<SpeakerDetailDto>, String> {
-    let mut guard = state.active.lock().await;
-    let Some(ref mut act) = *guard else {
+    let target_key_opt = {
+        let guard = state.sessions.lock().await;
+        if let Some(ref mac) = ble_mac {
+            let (rmac, _, kpid, _, kclassic, kcrc) = find_known_meta(&state, mac);
+            find_session_key_in_map(&guard, &rmac, kpid, kcrc, kclassic.as_deref())
+        } else {
+            state
+                .focused_key
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .filter(|k| guard.contains_key(k))
+                .or_else(|| guard.keys().next().cloned())
+        }
+    };
+
+    let Some(key) = target_key_opt else {
+        if let Some(ref mac) = ble_mac {
+            let dto = build_readonly_detail_dto(&state, mac).await?;
+            return Ok(Some(dto));
+        }
         return Ok(None);
     };
-    let info = act
-        .session
-        .read_full_info()
-        .await
-        .map_err(|e| format!("{e}"))?;
+
+    let mut guard = state.sessions.lock().await;
+    let fallback_mac = guard.get(&key).map(|a| a.ble_mac.clone()).unwrap_or_default();
+    let info = {
+        let Some(act) = guard.get_mut(&key) else {
+            return Ok(None);
+        };
+        match act.session.read_full_info().await {
+            Ok(i) => i,
+            Err(e) => {
+                let died = e.is_session_dead();
+                let msg = handle_session_error_locked(&state, &mut guard, &key, &e);
+                drop(guard);
+                let _ = app.emit("speakers-updated", ());
+                if died && !fallback_mac.is_empty() {
+                    if let Ok(dto) = build_readonly_detail_dto(&state, &fallback_mac).await {
+                        return Ok(Some(dto));
+                    }
+                }
+                return Err(msg);
+            }
+        }
+    };
+
+    let act = guard.get_mut(&key).unwrap();
     act.last_info = info.clone();
     let eq_engine = lookup_product(act.pid)
         .map(|s| s.eq_engine)
@@ -1610,11 +1869,34 @@ async fn refresh_active_speaker(
 async fn disconnect_active_speaker(
     app: AppHandle,
     state: State<'_, AppState>,
+    ble_mac: Option<String>,
 ) -> Result<(), String> {
-    let mut guard = state.active.lock().await;
-    if let Some(old) = guard.take() {
-        state.push_log("INFO", &old.ble_mac, "Sessao BLE GATT fechada pelo usuario");
-        old.session.close();
+    let mut guard = state.sessions.lock().await;
+    if let Some(ref mac) = ble_mac {
+        let (rmac, _, kpid, _, kclassic, kcrc) = find_known_meta(&state, mac);
+        if let Some(key) = find_session_key_in_map(&guard, &rmac, kpid, kcrc, kclassic.as_deref()) {
+            if let Some(old) = guard.remove(&key) {
+                state.push_log("INFO", &old.ble_mac, "Sessao BLE GATT fechada pelo usuario");
+                old.session.close();
+            }
+        }
+    } else {
+        let fk = state.focused_key.lock().ok().and_then(|g| g.clone());
+        let key_to_close = fk
+            .filter(|k| guard.contains_key(k))
+            .or_else(|| guard.keys().next().cloned());
+        if let Some(key) = key_to_close {
+            if let Some(old) = guard.remove(&key) {
+                state.push_log("INFO", &old.ble_mac, "Sessao BLE GATT fechada pelo usuario");
+                old.session.close();
+            }
+        }
+    }
+    let next_focus = guard.keys().next().cloned();
+    if let Ok(mut fk) = state.focused_key.lock() {
+        if fk.as_ref().map(|k| !guard.contains_key(k)).unwrap_or(true) {
+            *fk = next_focus;
+        }
     }
     drop(guard);
     let _ = app.emit("speakers-updated", ());
@@ -1628,21 +1910,31 @@ async fn set_feedback_tone(
     ble_mac: String,
     enabled: bool,
 ) -> Result<SpeakerDetailDto, String> {
-    let mut guard = ensure_active_session(&state, &ble_mac).await?;
-    let act = guard.as_mut().unwrap();
+    let (mut guard, key) = ensure_session(&state, &ble_mac).await?;
+    let tx_mac = guard.get(&key).unwrap().ble_mac.clone();
     state.push_log(
         "TX",
-        &act.ble_mac,
-        format!("AA 67 01 {:02x} (Sons de aviso {})", if enabled { 1 } else { 0 }, if enabled { "ON" } else { "OFF" }),
+        &tx_mac,
+        format!(
+            "AA 67 01 {:02x} (Sons de aviso {})",
+            if enabled { 1 } else { 0 },
+            if enabled { "ON" } else { "OFF" }
+        ),
     );
-    let frames = act
-        .session
-        .set_feedback_tone(enabled)
-        .await
-        .map_err(|e| {
-            state.push_log("ERR", &act.ble_mac, format!("{e}"));
-            format!("{e}")
-        })?;
+    let frames = {
+        let act = guard.get_mut(&key).unwrap();
+        act.session.set_feedback_tone(enabled).await
+    };
+    let frames = match frames {
+        Ok(f) => f,
+        Err(e) => {
+            let msg = handle_session_error_locked(&state, &mut guard, &key, &e);
+            drop(guard);
+            let _ = app.emit("speakers-updated", ());
+            return Err(msg);
+        }
+    };
+    let act = guard.get_mut(&key).unwrap();
     state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
     if let Ok(confirmed) = act.session.read_feedback_tone().await {
         act.last_info.feedback_tone = Some(confirmed);
@@ -1687,6 +1979,19 @@ fn extract_role_from_frames(frames: &[AaFrame], fallback_mode: LinkMode) -> Devi
     }
 }
 
+/// Ordena caixas para desligar grupo na ordem validada no Teste #7B:
+/// Slave primeiro (para não derrubar o Master antes), depois Master; sessões abertas primeiro.
+fn sort_cards_for_stop(cards: &mut Vec<SpeakerCardDto>) {
+    cards.sort_by(|a, b| {
+        let a_slave = a.role == DeviceRole::Slave;
+        let b_slave = b.role == DeviceRole::Slave;
+        b_slave
+            .cmp(&a_slave)
+            .then(b.is_gatt_session_open.cmp(&a.is_gatt_session_open))
+            .then(a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+    });
+}
+
 /// Se duas caixas PartyBoost acabarem ambas como `Master` isoladas (ex.: Boombox 3 + Xtreme 4),
 /// reinicia automaticamente o PartyBoost (`OFF -> 900ms -> PartyBoost`) na outra caixa acessível
 /// para que elas se enxerguem e sincronizem o áudio sem o usuário precisar desligar/religar manualmente.
@@ -1715,53 +2020,32 @@ async fn try_auto_resync_conflicting_master(state: &AppState, triggered_key: &st
         ),
     );
 
-    // Tenta pela sessao ativa aberta se for a mesma caixa, ou via sessao BLE temporaria
-    {
-        let mut ag = state.active.lock().await;
-        if let Some(ref mut act) = *ag {
-            if act.ble_mac.eq_ignore_ascii_case(&target.ble_mac) {
-                if let Ok(rf) = act.session.resync_link_mode(LinkMode::PartyBoost).await {
-                    let new_role = extract_role_from_frames(&rf, LinkMode::PartyBoost);
-                    act.last_info.role = Some(new_role);
-                    let tk = canonical_dismiss_key(
-                        target.pid,
-                        target.classic_mac_crc,
-                        target.classic_mac.as_deref(),
-                        &target.ble_mac,
-                    );
-                    state.record_group_state(&tk, new_role, false, true);
-                    state.push_log(
-                        "RX",
-                        &target.ble_mac,
-                        format!("Auto-resync concluido (Role={:?}): {}", new_role, format_frames_hex(&rf)),
-                    );
-                }
-                return;
-            }
-        }
-    }
-
-    if let Some(addr) = parse_mac_str(&target.ble_mac) {
-        if let Ok(mut tmp) =
-            JblSpeakerSession::connect(addr, target.ble_address_is_random, Some(target.pid)).await
-        {
-            if let Ok(rf) = tmp.resync_link_mode(LinkMode::PartyBoost).await {
+    if let Ok((mut guard, key)) = ensure_session(state, &target.ble_mac).await {
+        let res = {
+            let act = guard.get_mut(&key).unwrap();
+            act.session.resync_link_mode(LinkMode::PartyBoost).await
+        };
+        match res {
+            Ok(rf) => {
                 let new_role = extract_role_from_frames(&rf, LinkMode::PartyBoost);
-                let tk = canonical_dismiss_key(
-                    target.pid,
-                    target.classic_mac_crc,
-                    target.classic_mac.as_deref(),
-                    &target.ble_mac,
-                );
-                state.record_group_state(&tk, new_role, false, true);
+                if let Some(act) = guard.get_mut(&key) {
+                    act.last_info.role = Some(new_role);
+                    act.auracast_active = false;
+                }
+                state.record_group_state(&key, new_role, false, true);
                 state.push_log(
                     "RX",
                     &target.ble_mac,
-                    format!("Auto-resync BLE concluido (Role={:?}): {}", new_role, format_frames_hex(&rf)),
+                    format!(
+                        "Auto-resync concluido (Role={:?}): {}",
+                        new_role,
+                        format_frames_hex(&rf)
+                    ),
                 );
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            tmp.close();
+            Err(e) => {
+                let _ = handle_session_error_locked(state, &mut guard, &key, &e);
+            }
         }
     }
 }
@@ -1781,122 +2065,99 @@ async fn set_link_mode(
         other => return Err(format!("Modo invalido: {}", other)),
     };
 
-    let (resolved_mac, is_random, known_pid, _, known_classic, known_crc) =
+    let (resolved_mac, _, known_pid, _, known_classic, known_crc) =
         find_known_meta(&state, &ble_mac);
-    let canon_key = canonical_dismiss_key(
-        known_pid.unwrap_or(0),
-        known_crc,
-        known_classic.as_deref(),
-        &resolved_mac,
-    );
 
-    if !is_secondary {
-        // Caixa PRINCIPAL: usa e MANTEM a sessao BLE persistente aberta (validado ao vivo na Boombox 3!)
-        // NUNCA fecha uma sessao aberta durante PartyBoost/Auracast (senao o radio trava em ADV_NONCONN_IND).
-        let snap = state.build_snapshot().await;
-        if let Some(card) = snap
-            .speakers
-            .iter()
-            .find(|c| c.ble_mac.eq_ignore_ascii_case(&resolved_mac))
-        {
-            let in_group =
-                matches!(card.role, DeviceRole::Master | DeviceRole::Slave) || card.auracast_active;
-            if in_group && !card.is_gatt_session_open && !card.is_ble_connectable {
-                let msg = format!(
-                    "{} já entrou em grupo fora desta sessão BLE (modo ADV_NONCONN). Desligue o grupo uma vez pelo botão físico da caixa e ative pelo Auralis para manter o controle no PC.",
+    // Se a caixa não tem sessão aberta e já travou em ADV_NONCONN no PartyBoost, falha rápido com mensagem transparente!
+    let snap = state.build_snapshot().await;
+    if let Some(card) = snap
+        .speakers
+        .iter()
+        .find(|c| c.ble_mac.eq_ignore_ascii_case(&resolved_mac))
+    {
+        let in_group =
+            matches!(card.role, DeviceRole::Master | DeviceRole::Slave) || card.auracast_active;
+        if in_group && !card.is_gatt_session_open && !card.is_ble_connectable {
+            let msg = if !card.auracast_active && card.supports_partyboost {
+                partyboost_firmware_lock_message(&card.display_name)
+            } else {
+                format!(
+                    "{} está inacessível no BLE (ADV_NONCONN). Desligue uma vez pelo botão físico da caixa e reconecte pelo Auralis.",
                     card.display_name
-                );
-                state.push_log("ERR", &resolved_mac, &msg);
-                return Err(msg);
-            }
+                )
+            };
+            state.push_log("INFO", &resolved_mac, &msg);
+            return Err(msg);
         }
-
-        let mut guard = ensure_active_session(&state, &resolved_mac).await?;
-        let act = guard.as_mut().unwrap();
-        state.push_log(
-            "TX",
-            &act.ble_mac,
-            format!("AA 6A 01 {:02x} ({:?} na principal)", link_mode.wire_byte(), link_mode),
-        );
-        let frames = act
-            .session
-            .set_link_mode(link_mode)
-            .await
-            .map_err(|e| {
-                state.push_log("ERR", &act.ble_mac, format!("{e}"));
-                format!("{e}")
-            })?;
-        let rx_str = format_frames_hex(&frames);
-        state.push_log("RX", &act.ble_mac, &rx_str);
-        let new_role = extract_role_from_frames(&frames, link_mode);
-        act.last_info.role = Some(new_role);
-        state.record_group_state(
-            &canon_key,
-            new_role,
-            link_mode == LinkMode::Auracast,
-            true,
-        );
-        drop(guard);
-
-        if link_mode == LinkMode::PartyBoost && new_role == DeviceRole::Master {
-            try_auto_resync_conflicting_master(&state, &canon_key).await;
-        }
-
-        let _ = app.emit("speakers-updated", ());
-        return Ok(rx_str);
     }
 
-    // Caixa SECUNDARIA / PROXIMA ("Adicionar colunas"):
-    // Espelha PartyBoostViewModel.kt: abre BLE temporario -> settle -> AA 6A 01 <mode> (com ACK+retry) -> AA 17 00 -> flush -> fecha BLE!
-    let addr =
-        parse_mac_str(&resolved_mac).ok_or_else(|| format!("MAC invalido: {}", resolved_mac))?;
-
+    // Motor multi-sessão v1.1.6: abre/reusa sessão na HashMap SEM fechar outras caixas!
+    // Validado nos Testes #5, #6 e #7B: manter múltiplos túneis BLE abertos permite controle total
+    // no Auracast (mesmo com áudio) e pareamento confiável sem cliques extras no PartyBoost.
+    let (mut guard, key) = ensure_session(&state, &resolved_mac).await?;
+    let tx_mac = guard.get(&key).unwrap().ble_mac.clone();
     state.push_log(
         "TX",
-        &resolved_mac,
+        &tx_mac,
         format!(
-            "Adicionando caixa proxima em {:?} (BLE temporario -> AA 6A 01 {:02x} -> fechar)",
+            "AA 6A 01 {:02x} ({:?}{})",
+            link_mode.wire_byte(),
             link_mode,
-            link_mode.wire_byte()
+            if is_secondary { " na parceira" } else { "" }
         ),
     );
+    let frames_res = {
+        let act = guard.get_mut(&key).unwrap();
+        act.session.set_link_mode(link_mode).await
+    };
+    let frames = match frames_res {
+        Ok(f) => f,
+        Err(e) => {
+            let msg = handle_session_error_locked(&state, &mut guard, &key, &e);
+            drop(guard);
+            let _ = app.emit("speakers-updated", ());
+            return Err(msg);
+        }
+    };
 
-    let mut temp_session = JblSpeakerSession::connect(addr, is_random, known_pid)
-        .await
-        .map_err(|e| {
-            state.push_log("ERR", &resolved_mac, format!("Falha BLE secundaria: {e}"));
-            format!("{e}")
-        })?;
-
-    let res = temp_session.set_link_mode(link_mode).await;
-    // Aguarda flush completo no adaptador BLE do Windows antes de fechar handles COM
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    temp_session.close();
-
-    let frames = res.map_err(|e| {
-        state.push_log("ERR", &resolved_mac, format!("Erro SetLinkMode secundaria: {e}"));
-        format!("{e}")
-    })?;
-
+    let rx_str = format_frames_hex(&frames);
     let new_role = match link_mode {
         LinkMode::Off => DeviceRole::Normal,
         LinkMode::PartyBoost | LinkMode::Auracast => {
             let parsed = extract_role_from_frames(&frames, link_mode);
-            if parsed == DeviceRole::Normal {
+            if is_secondary && parsed == DeviceRole::Normal {
                 DeviceRole::Slave
             } else {
                 parsed
             }
         }
     };
-    state.record_group_state(&canon_key, new_role, link_mode == LinkMode::Auracast, true);
-
-    let rx_str = format_frames_hex(&frames);
+    if let Some(act) = guard.get_mut(&key) {
+        act.last_info.role = Some(new_role);
+        act.auracast_active = link_mode == LinkMode::Auracast;
+    }
+    let canon_key = if known_pid.is_some() {
+        key.clone()
+    } else {
+        canonical_dismiss_key(
+            known_pid.unwrap_or(0),
+            known_crc,
+            known_classic.as_deref(),
+            &resolved_mac,
+        )
+    };
+    state.record_group_state(
+        &canon_key,
+        new_role,
+        link_mode == LinkMode::Auracast,
+        true,
+    );
     state.push_log(
         "RX",
-        &resolved_mac,
-        format!("Secundaria sincronizada (Role={:?}) e BLE liberado: {}", new_role, rx_str),
+        &tx_mac,
+        format!("Confirmado (Role={:?}): {}", new_role, rx_str),
     );
+    drop(guard);
 
     if link_mode == LinkMode::PartyBoost && new_role == DeviceRole::Master {
         try_auto_resync_conflicting_master(&state, &canon_key).await;
@@ -1904,6 +2165,275 @@ async fn set_link_mode(
 
     let _ = app.emit("speakers-updated", ());
     Ok(rx_str)
+}
+
+/// Conecta múltiplas caixas em grupo (PartyBoost ou Auracast) em 1 clique usando a sequência exata
+/// comprovada nos Testes #5, #6 e #7B:
+/// 1) Abre TODOS os túneis BLE simultaneamente na `HashMap` antes de disparar qualquer comando;
+/// 2) Envia `AA 6A 01 <mode>` sequencialmente com 600 ms de intervalo (evita Master+Master e cliques extras).
+#[tauri::command]
+async fn start_multi_group(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    protocol: String,
+    ble_macs: Vec<String>,
+) -> Result<MultiGroupResult, String> {
+    let link_mode = match protocol.to_lowercase().as_str() {
+        "partyboost" | "pb" => LinkMode::PartyBoost,
+        "auracast" | "ac" => LinkMode::Auracast,
+        other => return Err(format!("Protocolo invalido: {other}")),
+    };
+    let proto_label = if link_mode == LinkMode::Auracast {
+        "Auracast"
+    } else {
+        "PartyBoost"
+    };
+
+    let snap = state.build_snapshot().await;
+    let mut unique_macs: Vec<String> = Vec::new();
+    for m in ble_macs {
+        if !unique_macs.iter().any(|x| x.eq_ignore_ascii_case(&m)) {
+            unique_macs.push(m);
+        }
+    }
+    if unique_macs.is_empty() {
+        return Err("Nenhuma caixa selecionada para conectar em grupo.".to_string());
+    }
+
+    state.push_log(
+        "INFO",
+        "GRUPO",
+        format!(
+            "Iniciando pareamento {proto_label} simultaneo em {} caixa(s)...",
+            unique_macs.len()
+        ),
+    );
+
+    let mut opened: Vec<(String, String)> = Vec::new(); // (canon_key, display_name)
+    let mut firmware_locked: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+
+    // Fase 1: abre todos os túneis BLE simultâneos ANTES de disparar o comando de grupo
+    for mac in &unique_macs {
+        let card_opt = snap
+            .speakers
+            .iter()
+            .find(|c| c.ble_mac.eq_ignore_ascii_case(mac));
+        let name = card_opt
+            .map(|c| c.display_name.clone())
+            .unwrap_or_else(|| mac.clone());
+
+        if let Some(card) = card_opt {
+            let in_group =
+                matches!(card.role, DeviceRole::Master | DeviceRole::Slave) || card.auracast_active;
+            if in_group && !card.is_gatt_session_open && !card.is_ble_connectable {
+                firmware_locked.push(name);
+                continue;
+            }
+        }
+
+        match ensure_session(&state, mac).await {
+            Ok((_guard, key)) => {
+                opened.push((key, name));
+            }
+            Err(e) => {
+                state.push_log("ERR", mac, format!("Falha ao abrir sessão para grupo: {e}"));
+                failed.push(format!("{name} ({e})"));
+            }
+        }
+    }
+
+    // Fase 2: dispara AA 6A 01 <mode> com espaçamento de 600ms (evita colisão Master+Master)
+    let mut succeeded: Vec<String> = Vec::new();
+    for (idx, (key, name)) in opened.iter().enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+        let mut guard = state.sessions.lock().await;
+        let tx_mac = match guard.get(key) {
+            Some(a) => a.ble_mac.clone(),
+            None => continue,
+        };
+        state.push_log(
+            "TX",
+            &tx_mac,
+            format!(
+                "Grupo [{}/{}] AA 6A 01 {:02x} ({proto_label})",
+                idx + 1,
+                opened.len(),
+                link_mode.wire_byte()
+            ),
+        );
+        let res = {
+            let act = guard.get_mut(key).unwrap();
+            act.session.set_link_mode(link_mode).await
+        };
+        match res {
+            Ok(frames) => {
+                let mut role = extract_role_from_frames(&frames, link_mode);
+                if idx > 0 && role == DeviceRole::Normal {
+                    role = DeviceRole::Slave;
+                }
+                if let Some(act) = guard.get_mut(key) {
+                    act.last_info.role = Some(role);
+                    act.auracast_active = link_mode == LinkMode::Auracast;
+                }
+                state.record_group_state(key, role, link_mode == LinkMode::Auracast, true);
+                state.push_log(
+                    "RX",
+                    &tx_mac,
+                    format!("Grupo OK (Role={:?}): {}", role, format_frames_hex(&frames)),
+                );
+                succeeded.push(name.clone());
+            }
+            Err(e) => {
+                let dead = e.is_session_dead();
+                let msg = handle_session_error_locked(&state, &mut guard, key, &e);
+                if dead && link_mode == LinkMode::PartyBoost {
+                    firmware_locked.push(name.clone());
+                } else {
+                    failed.push(format!("{name}: {msg}"));
+                }
+            }
+        }
+    }
+
+    let _ = app.emit("speakers-updated", ());
+
+    if succeeded.is_empty() && !firmware_locked.is_empty() && link_mode == LinkMode::PartyBoost {
+        return Err(partyboost_firmware_lock_message(&firmware_locked.join(", ")));
+    }
+    if succeeded.is_empty() {
+        return Err(format!(
+            "Não foi possível ativar {proto_label}: {}",
+            failed.join("; ")
+        ));
+    }
+
+    let message = if link_mode == LinkMode::Auracast {
+        format!(
+            "Auracast ativado em {} ({} caixa(s)) — túneis BLE mantidos ativos para controle ao vivo!",
+            succeeded.join(" + "),
+            succeeded.len()
+        )
+    } else {
+        format!(
+            "PartyBoost ativado em {} ({} caixa(s))!",
+            succeeded.join(" + "),
+            succeeded.len()
+        )
+    };
+
+    Ok(MultiGroupResult {
+        protocol: protocol.to_lowercase(),
+        succeeded,
+        firmware_locked,
+        failed,
+        message,
+    })
+}
+
+/// Desliga o grupo em todas as caixas acessíveis na ordem correta (Slave -> Master, validado no Teste #7B).
+/// No Auracast: desliga 100% via software mesmo com áudio tocando.
+/// No PartyBoost com áudio ativo: limpa handles mortos (`RO_E_CLOSED`) e explica a limitação do firmware da JBL.
+#[tauri::command]
+async fn stop_multi_group(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    protocol: String,
+    ble_macs: Vec<String>,
+) -> Result<MultiGroupResult, String> {
+    let is_pb = matches!(protocol.to_lowercase().as_str(), "partyboost" | "pb");
+    let proto_label = if is_pb { "PartyBoost" } else { "Auracast" };
+
+    let snap = state.build_snapshot().await;
+    let mut targets: Vec<SpeakerCardDto> = snap
+        .speakers
+        .into_iter()
+        .filter(|c| ble_macs.iter().any(|m| m.eq_ignore_ascii_case(&c.ble_mac)))
+        .collect();
+    sort_cards_for_stop(&mut targets);
+
+    let mut succeeded: Vec<String> = Vec::new();
+    let mut firmware_locked: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+
+    for card in &targets {
+        if !card.is_gatt_session_open && !card.is_ble_connectable {
+            firmware_locked.push(card.display_name.clone());
+            continue;
+        }
+
+        let session_res = ensure_session(&state, &card.ble_mac).await;
+        match session_res {
+            Ok((mut guard, key)) => {
+                let tx_mac = guard.get(&key).unwrap().ble_mac.clone();
+                state.push_log("TX", &tx_mac, format!("Grupo OFF: AA 6A 01 00 ({proto_label})"));
+                let res = {
+                    let act = guard.get_mut(&key).unwrap();
+                    act.session.set_link_mode(LinkMode::Off).await
+                };
+                match res {
+                    Ok(frames) => {
+                        if let Some(act) = guard.get_mut(&key) {
+                            act.last_info.role = Some(DeviceRole::Normal);
+                            act.auracast_active = false;
+                        }
+                        state.record_group_state(&key, DeviceRole::Normal, false, true);
+                        state.push_log(
+                            "RX",
+                            &tx_mac,
+                            format!("Grupo desligado OK: {}", format_frames_hex(&frames)),
+                        );
+                        succeeded.push(card.display_name.clone());
+                    }
+                    Err(e) => {
+                        let dead = e.is_session_dead();
+                        let msg = handle_session_error_locked(&state, &mut guard, &key, &e);
+                        if dead && is_pb {
+                            firmware_locked.push(card.display_name.clone());
+                        } else {
+                            failed.push(format!("{}: {msg}", card.display_name));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if is_pb {
+                    firmware_locked.push(card.display_name.clone());
+                } else {
+                    failed.push(format!("{}: {e}", card.display_name));
+                }
+            }
+        }
+    }
+
+    let _ = app.emit("speakers-updated", ());
+
+    if succeeded.is_empty() && !firmware_locked.is_empty() && is_pb {
+        return Err(partyboost_firmware_lock_message(&firmware_locked.join(" e ")));
+    }
+    if succeeded.is_empty() && !failed.is_empty() {
+        return Err(format!("Falha ao desligar {proto_label}: {}", failed.join("; ")));
+    }
+
+    let message = if !firmware_locked.is_empty() && is_pb {
+        format!(
+            "{proto_label} desligado em {}. Em {}, o firmware PartyBoost da JBL travou o BLE durante o áudio — pressione o botão físico se necessário.",
+            succeeded.join(" + "),
+            firmware_locked.join(" e ")
+        )
+    } else {
+        format!("{proto_label} desligado com sucesso em {}!", succeeded.join(" + "))
+    };
+
+    Ok(MultiGroupResult {
+        protocol: protocol.to_lowercase(),
+        succeeded,
+        firmware_locked,
+        failed,
+        message,
+    })
 }
 
 /// Reinicia o enlace de uma caixa (OFF -> pausa 900ms -> PartyBoost/Auracast) com 1 clique.
@@ -1920,14 +2450,7 @@ async fn resync_partyboost_speaker(
         _ => LinkMode::PartyBoost,
     };
 
-    let (resolved_mac, _is_random, known_pid, _, known_classic, known_crc) =
-        find_known_meta(&state, &ble_mac);
-    let canon_key = canonical_dismiss_key(
-        known_pid.unwrap_or(0),
-        known_crc,
-        known_classic.as_deref(),
-        &resolved_mac,
-    );
+    let (resolved_mac, _, _, _, _, _) = find_known_meta(&state, &ble_mac);
 
     let snap = state.build_snapshot().await;
     if let Some(card) = snap
@@ -1936,11 +2459,15 @@ async fn resync_partyboost_speaker(
         .find(|c| c.ble_mac.eq_ignore_ascii_case(&resolved_mac))
     {
         if !card.is_gatt_session_open && !card.is_ble_connectable {
-            let msg = format!(
-                "{} está em grupo sem sessão BLE aberta (ADV_NONCONN). Desligue o PartyBoost uma vez no botão físico da caixa e ligue novamente pelo Auralis.",
-                card.display_name
-            );
-            state.push_log("ERR", &resolved_mac, &msg);
+            let msg = if link_mode == LinkMode::PartyBoost {
+                partyboost_firmware_lock_message(&card.display_name)
+            } else {
+                format!(
+                    "{} está inacessível no BLE (ADV_NONCONN). Desligue uma vez pelo botão físico da caixa.",
+                    card.display_name
+                )
+            };
+            state.push_log("INFO", &resolved_mac, &msg);
             return Err(msg);
         }
     }
@@ -1951,19 +2478,26 @@ async fn resync_partyboost_speaker(
         format!("Reiniciando {:?} (OFF -> 900ms -> ON) para resincronizar grupo...", link_mode),
     );
 
-    let mut guard = ensure_active_session(&state, &resolved_mac).await?;
-    let act = guard.as_mut().unwrap();
-    let frames = act
-        .session
-        .resync_link_mode(link_mode)
-        .await
-        .map_err(|e| {
-            state.push_log("ERR", &act.ble_mac, format!("Erro ao reiniciar grupo: {e}"));
-            format!("{e}")
-        })?;
+    let (mut guard, key) = ensure_session(&state, &resolved_mac).await?;
+    let frames_res = {
+        let act = guard.get_mut(&key).unwrap();
+        act.session.resync_link_mode(link_mode).await
+    };
+    let frames = match frames_res {
+        Ok(f) => f,
+        Err(e) => {
+            let msg = handle_session_error_locked(&state, &mut guard, &key, &e);
+            drop(guard);
+            let _ = app.emit("speakers-updated", ());
+            return Err(msg);
+        }
+    };
     let new_role = extract_role_from_frames(&frames, link_mode);
-    act.last_info.role = Some(new_role);
-    state.record_group_state(&canon_key, new_role, link_mode == LinkMode::Auracast, true);
+    if let Some(act) = guard.get_mut(&key) {
+        act.last_info.role = Some(new_role);
+        act.auracast_active = link_mode == LinkMode::Auracast;
+    }
+    state.record_group_state(&key, new_role, link_mode == LinkMode::Auracast, true);
     drop(guard);
 
     let rx_str = format_frames_hex(&frames);
@@ -1981,21 +2515,27 @@ async fn set_simple_eq(
     mid: i8,
     treble: i8,
 ) -> Result<SpeakerDetailDto, String> {
-    let mut guard = ensure_active_session(&state, &ble_mac).await?;
-    let act = guard.as_mut().unwrap();
+    let (mut guard, key) = ensure_session(&state, &ble_mac).await?;
+    let tx_mac = guard.get(&key).unwrap().ble_mac.clone();
     state.push_log(
         "TX",
-        &act.ble_mac,
+        &tx_mac,
         format!("AA 6E (SimpleEQ 3B: Bass={bass}, Mid={mid}, Treble={treble})"),
     );
-    let frames = act
-        .session
-        .set_simple_eq(bass, mid, treble)
-        .await
-        .map_err(|e| {
-            state.push_log("ERR", &act.ble_mac, format!("{e}"));
-            format!("{e}")
-        })?;
+    let frames_res = {
+        let act = guard.get_mut(&key).unwrap();
+        act.session.set_simple_eq(bass, mid, treble).await
+    };
+    let frames = match frames_res {
+        Ok(f) => f,
+        Err(e) => {
+            let msg = handle_session_error_locked(&state, &mut guard, &key, &e);
+            drop(guard);
+            let _ = app.emit("speakers-updated", ());
+            return Err(msg);
+        }
+    };
+    let act = guard.get_mut(&key).unwrap();
     state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
     act.last_simple_eq = Some(SimpleEqState {
         scope: 2,
@@ -2026,17 +2566,23 @@ async fn set_5band_eq(
     ble_mac: String,
     bands: [i8; 5],
 ) -> Result<SpeakerDetailDto, String> {
-    let mut guard = ensure_active_session(&state, &ble_mac).await?;
-    let act = guard.as_mut().unwrap();
-    state.push_log("TX", &act.ble_mac, format!("AA 97 (5-Band Custom: {:?})", bands));
-    let frames = act
-        .session
-        .set_xtreme4_custom_eq(bands)
-        .await
-        .map_err(|e| {
-            state.push_log("ERR", &act.ble_mac, format!("{e}"));
-            format!("{e}")
-        })?;
+    let (mut guard, key) = ensure_session(&state, &ble_mac).await?;
+    let tx_mac = guard.get(&key).unwrap().ble_mac.clone();
+    state.push_log("TX", &tx_mac, format!("AA 97 (5-Band Custom: {:?})", bands));
+    let frames_res = {
+        let act = guard.get_mut(&key).unwrap();
+        act.session.set_xtreme4_custom_eq(bands).await
+    };
+    let frames = match frames_res {
+        Ok(f) => f,
+        Err(e) => {
+            let msg = handle_session_error_locked(&state, &mut guard, &key, &e);
+            drop(guard);
+            let _ = app.emit("speakers-updated", ());
+            return Err(msg);
+        }
+    };
+    let act = guard.get_mut(&key).unwrap();
     state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
     act.last_adv_eq = Some(Advanced5BandEqState {
         active_category: 0xC1,
@@ -2066,17 +2612,23 @@ async fn set_7band_eq(
     ble_mac: String,
     gains: [f32; 7],
 ) -> Result<SpeakerDetailDto, String> {
-    let mut guard = ensure_active_session(&state, &ble_mac).await?;
-    let act = guard.as_mut().unwrap();
-    state.push_log("TX", &act.ble_mac, format!("AA 97 (7-Band Flip7: {:?})", gains));
-    let frames = act
-        .session
-        .set_flip7_custom_eq(gains)
-        .await
-        .map_err(|e| {
-            state.push_log("ERR", &act.ble_mac, format!("{e}"));
-            format!("{e}")
-        })?;
+    let (mut guard, key) = ensure_session(&state, &ble_mac).await?;
+    let tx_mac = guard.get(&key).unwrap().ble_mac.clone();
+    state.push_log("TX", &tx_mac, format!("AA 97 (7-Band Flip7: {:?})", gains));
+    let frames_res = {
+        let act = guard.get_mut(&key).unwrap();
+        act.session.set_flip7_custom_eq(gains).await
+    };
+    let frames = match frames_res {
+        Ok(f) => f,
+        Err(e) => {
+            let msg = handle_session_error_locked(&state, &mut guard, &key, &e);
+            drop(guard);
+            let _ = app.emit("speakers-updated", ());
+            return Err(msg);
+        }
+    };
+    let act = guard.get_mut(&key).unwrap();
     state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
     act.last_adv7_eq = Some(Advanced7BandEqState {
         active_category: 0xC2,
@@ -2107,17 +2659,23 @@ async fn set_preset_eq(
     ble_mac: String,
     preset: String,
 ) -> Result<SpeakerDetailDto, String> {
-    let mut guard = ensure_active_session(&state, &ble_mac).await?;
-    let act = guard.as_mut().unwrap();
-    state.push_log("TX", &act.ble_mac, format!("Preset EQ '{}'", preset));
-    let frames = act
-        .session
-        .set_preset_eq(&preset)
-        .await
-        .map_err(|e| {
-            state.push_log("ERR", &act.ble_mac, format!("{e}"));
-            format!("{e}")
-        })?;
+    let (mut guard, key) = ensure_session(&state, &ble_mac).await?;
+    let tx_mac = guard.get(&key).unwrap().ble_mac.clone();
+    state.push_log("TX", &tx_mac, format!("Preset EQ '{}'", preset));
+    let frames_res = {
+        let act = guard.get_mut(&key).unwrap();
+        act.session.set_preset_eq(&preset).await
+    };
+    let frames = match frames_res {
+        Ok(f) => f,
+        Err(e) => {
+            let msg = handle_session_error_locked(&state, &mut guard, &key, &e);
+            drop(guard);
+            let _ = app.emit("speakers-updated", ());
+            return Err(msg);
+        }
+    };
+    let act = guard.get_mut(&key).unwrap();
     state.push_log("RX", &act.ble_mac, format_frames_hex(&frames));
     let eq_engine = lookup_product(act.pid)
         .map(|s| s.eq_engine)
@@ -2168,25 +2726,29 @@ async fn remove_saved_speaker(
         .filter(|&c| c != 0)
         .or_else(|| compute_crc_from_classic(classic_mac.as_deref()));
 
-    // 1) Fecha sessao GATT se for a caixa removida
+    // 1) Fecha sessao GATT se a caixa removida estiver na HashMap multi-sessao
     {
-        let mut active_guard = state.active.lock().await;
-        if let Some(ref act) = *active_guard {
-            let matches_active = same_identity(
-                act.pid,
-                compute_crc_from_classic(act.last_info.classic_mac.as_deref()),
-                act.last_info.classic_mac.as_deref(),
-                &act.ble_mac,
-                target_pid,
-                target_crc,
-                classic_mac.as_deref(),
-                &ble_mac,
-            );
-            if matches_active {
-                if let Some(old) = active_guard.take() {
-                    state.push_log("INFO", &old.ble_mac, "Sessao BLE encerrada ao excluir caixa");
-                    old.session.close();
-                }
+        let mut sessions_guard = state.sessions.lock().await;
+        let matching_keys: Vec<String> = sessions_guard
+            .iter()
+            .filter(|(_, act)| {
+                same_identity(
+                    act.pid,
+                    compute_crc_from_classic(act.last_info.classic_mac.as_deref()),
+                    act.last_info.classic_mac.as_deref(),
+                    &act.ble_mac,
+                    target_pid,
+                    target_crc,
+                    classic_mac.as_deref(),
+                    &ble_mac,
+                )
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in matching_keys {
+            if let Some(old) = sessions_guard.remove(&k) {
+                state.push_log("INFO", &old.ble_mac, "Sessao BLE encerrada ao excluir caixa");
+                old.session.close();
             }
         }
     }
@@ -2365,15 +2927,15 @@ async fn apply_update_and_restart(
         .and_then(|mut g| g.take())
         .ok_or_else(|| "Nenhum instalador de atualização pronto em %TEMP%.".to_string())?;
 
-    // Fecha scanner e sessão BLE com segurança antes de disparar o instalador (/UPDATE /AUTO_RESTART)
+    // Fecha scanner e todas as sessões BLE com segurança antes de disparar o instalador (/UPDATE /AUTO_RESTART)
     if let Ok(mut sc) = state.scanner.lock() {
         if let Some(s) = sc.take() {
             s.stop();
         }
     }
     {
-        let mut active_guard = state.active.lock().await;
-        if let Some(old_sess) = active_guard.take() {
+        let mut sessions_guard = state.sessions.lock().await;
+        for (_, old_sess) in sessions_guard.drain() {
             old_sess.session.close();
         }
     }
@@ -2868,7 +3430,8 @@ pub fn run() {
                         }
                     }
 
-                    // Poll leve de bateria real SOMENTE na sessao GATT ja aberta e fora de grupo (a cada 90s, 5 bytes)
+                    // Poll leve de bateria real SOMENTE nas sessoes GATT ja abertas (fora de grupo OU em Auracast,
+                    // onde o Teste #7B comprovou sobrevivencia 100% do BLE durante audio). Pula PartyBoost ativo.
                     // NUNCA abre conexoes BLE extras em segundo plano para nao competir com comandos do usuario!
                     let should_poll_active = st
                         .last_active_batt_poll
@@ -2878,27 +3441,46 @@ pub fn run() {
                         .map(|t| t.elapsed() >= ACTIVE_BATT_POLL_INTERVAL)
                         .unwrap_or(true);
                     if should_poll_active {
-                        if let Ok(mut ag) = st.active.try_lock() {
-                            if let Some(ref mut act) = *ag {
-                                let in_group = matches!(
-                                    act.last_info.role,
-                                    Some(DeviceRole::Master) | Some(DeviceRole::Slave)
-                                );
-                                if !in_group {
-                                    if let Ok(bat) = act.session.read_battery().await {
-                                        act.last_info.battery = Some(bat);
-                                        st.update_saved_battery(
-                                            &act.ble_mac,
-                                            act.pid,
-                                            None,
-                                            act.last_info.classic_mac.as_deref(),
-                                            bat,
-                                        );
+                        if let Ok(mut sg) = st.sessions.try_lock() {
+                            let mut dead_keys: Vec<String> = Vec::new();
+                            let keys: Vec<String> = sg.keys().cloned().collect();
+                            for k in keys {
+                                if let Some(act) = sg.get_mut(&k) {
+                                    if should_poll_session_battery(
+                                        act.last_info.role,
+                                        act.auracast_active,
+                                    ) {
+                                        match act.session.read_battery().await {
+                                            Ok(bat) => {
+                                                act.last_info.battery = Some(bat);
+                                                st.update_saved_battery(
+                                                    &act.ble_mac,
+                                                    act.pid,
+                                                    None,
+                                                    act.last_info.classic_mac.as_deref(),
+                                                    bat,
+                                                );
+                                            }
+                                            Err(e) if e.is_session_dead() => {
+                                                st.push_log(
+                                                    "INFO",
+                                                    &act.ble_mac,
+                                                    format!("Sessao BLE encerrada pelo firmware detectada no monitor ({e})"),
+                                                );
+                                                dead_keys.push(k);
+                                            }
+                                            Err(_) => {}
+                                        }
                                     }
                                 }
-                                if let Ok(mut lp) = st.last_active_batt_poll.lock() {
-                                    *lp = Some(Instant::now());
+                            }
+                            for dk in dead_keys {
+                                if let Some(dead) = sg.remove(&dk) {
+                                    dead.session.close();
                                 }
+                            }
+                            if let Ok(mut lp) = st.last_active_batt_poll.lock() {
+                                *lp = Some(Instant::now());
                             }
                         }
                     }
@@ -2910,21 +3492,22 @@ pub fn run() {
                         .and_then(|g| g.as_ref().map(|s| s.snapshot(BLE_TTL)))
                         .unwrap_or_default();
 
-                    let active_snap = {
-                        let ag = st.active.lock().await;
-                        ag.as_ref().map(|a| {
-                            (
-                                a.ble_mac.clone(),
-                                a.pid,
-                                a.last_info.classic_mac.clone(),
-                                a.last_info.name.clone(),
-                                a.last_info.battery,
-                            )
-                        })
+                    let open_snaps: Vec<(String, u16, Option<String>, Option<BatteryReading>)> = {
+                        let sg = st.sessions.lock().await;
+                        sg.values()
+                            .map(|a| {
+                                (
+                                    a.ble_mac.clone(),
+                                    a.pid,
+                                    a.last_info.classic_mac.clone(),
+                                    a.last_info.battery,
+                                )
+                            })
+                            .collect()
                     };
 
                     if cfg.battery_alert_enabled {
-                        // A) Verifica caixas JBL detectadas no BLE / sessão GATT aberta
+                        // A) Verifica caixas JBL detectadas no BLE / sessões GATT abertas
                         let saved_list = st.saved.lock().map(|g| g.clone()).unwrap_or_default();
 
                         let mut known_jbl_macs: Vec<String> = Vec::new();
@@ -2952,11 +3535,10 @@ pub fn run() {
                                 .or_else(|| sp.paired_classic.as_ref().map(|p| p.name.clone()))
                                 .unwrap_or_else(|| sp.model_name.clone());
 
-                            let (pct, charging) = if let Some((ref amac, apid, ref aclassic, _, Some(ab))) =
-                                active_snap
-                            {
+                            let live_open_batt = open_snaps.iter().find_map(|(amac, apid, aclassic, ab)| {
+                                let b = (*ab)?;
                                 if same_identity(
-                                    apid,
+                                    *apid,
                                     compute_crc_from_classic(aclassic.as_deref()),
                                     aclassic.as_deref(),
                                     amac,
@@ -2965,17 +3547,14 @@ pub fn run() {
                                     live_classic,
                                     &sp.ble_mac,
                                 ) {
-                                    (ab.percent, ab.charging)
-                                } else if let Some(s) = saved_match.filter(|s| {
-                                    s.last_battery_percent.is_some()
-                                        && s.last_battery_ts_ms
-                                            .map(|ts| now_epoch_ms().saturating_sub(ts) <= BATT_CACHE_FRESH_MS)
-                                            .unwrap_or(false)
-                                }) {
-                                    (s.last_battery_percent.unwrap(), s.last_charging.unwrap_or(false))
+                                    Some(b)
                                 } else {
-                                    (coarse_3bit_to_percent(sp.adv.battery_coarse_3bit), false)
+                                    None
                                 }
+                            });
+
+                            let (pct, charging) = if let Some(ab) = live_open_batt {
+                                (ab.percent, ab.charging)
                             } else if let Some(s) = saved_match.filter(|s| {
                                 s.last_battery_percent.is_some()
                                     && s.last_battery_ts_ms
@@ -3077,6 +3656,8 @@ pub fn run() {
             disconnect_active_speaker,
             set_feedback_tone,
             set_link_mode,
+            start_multi_group,
+            stop_multi_group,
             resync_partyboost_speaker,
             set_simple_eq,
             set_5band_eq,
@@ -3120,8 +3701,8 @@ pub fn run() {
                     s.stop();
                 }
             }
-            if let Ok(mut act) = st.active.try_lock() {
-                if let Some(a) = act.take() {
+            if let Ok(mut sg) = st.sessions.try_lock() {
+                for (_, a) in sg.drain() {
                     a.session.close();
                 }
             };
@@ -3249,6 +3830,81 @@ mod tests {
         card.is_ble_connectable = true;
         card.role = DeviceRole::Normal;
         assert!(should_attempt_gatt_on_panel_open(&card));
+
+        // Em Auracast Slave mas BLE conectavel (Teste #7B: Flip 7 sobrevive 100%!) -> permite abrir GATT
+        card.role = DeviceRole::Slave;
+        card.auracast_active = true;
+        assert!(should_attempt_gatt_on_panel_open(&card));
+    }
+
+    #[test]
+    fn battery_poller_allows_idle_and_auracast_but_skips_active_partyboost() {
+        assert!(should_poll_session_battery(None, false));
+        assert!(should_poll_session_battery(Some(DeviceRole::Normal), false));
+        // PartyBoost ativo: nao incomoda o tunel
+        assert!(!should_poll_session_battery(Some(DeviceRole::Master), false));
+        assert!(!should_poll_session_battery(Some(DeviceRole::Slave), false));
+        // Auracast ativo (Teste #7B): BLE sobrevive 100% durante audio
+        assert!(should_poll_session_battery(Some(DeviceRole::Master), true));
+        assert!(should_poll_session_battery(Some(DeviceRole::Slave), true));
+    }
+
+    #[test]
+    fn stop_order_puts_slaves_before_masters_and_open_sessions_first() {
+        let mk = |name: &str, role: DeviceRole, open: bool| SpeakerCardDto {
+            ble_mac: format!("AA:BB:CC:DD:EE:{:02X}", name.len()),
+            ble_address_is_random: true,
+            classic_mac: None,
+            classic_mac_crc: None,
+            pid: 0x20DC,
+            mid: 1,
+            display_name: name.to_string(),
+            model_name: name.to_string(),
+            slug: "xtreme4".to_string(),
+            color: "Black".to_string(),
+            image_path: String::new(),
+            rssi_dbm: -50,
+            online: true,
+            is_ble_connectable: true,
+            is_a2dp_connected: false,
+            is_gatt_session_open: open,
+            role,
+            auracast_active: true,
+            supports_partyboost: true,
+            supports_auracast: true,
+            eq_engine: EqEngine::Advanced5BandBiquad,
+            battery_percent: None,
+            battery_charging: None,
+            battery_coarse_3bit: None,
+            firmware: None,
+        };
+        let mut cards = vec![
+            mk("Xtreme 4 Master", DeviceRole::Master, true),
+            mk("Flip 7 Slave", DeviceRole::Slave, true),
+        ];
+        sort_cards_for_stop(&mut cards);
+        assert_eq!(cards[0].display_name, "Flip 7 Slave");
+        assert_eq!(cards[1].display_name, "Xtreme 4 Master");
+    }
+
+    #[test]
+    fn partyboost_lock_message_is_clear_about_jbl_firmware_limitation() {
+        let msg = partyboost_firmware_lock_message("JBL Boombox 3 de Arthur.");
+        assert!(msg.contains("PartyBoost"));
+        assert!(msg.contains("JBL"));
+        assert!(msg.contains("não é falha do Auralis"));
+        assert!(msg.contains("Auracast"));
+    }
+
+    #[test]
+    fn canonical_keys_keep_boombox3_xtreme4_and_flip7_distinct_in_multi_session_map() {
+        let k_bb3 = canonical_dismiss_key(0x206D, Some(0xE423), Some("E8:26:CF:D5:38:74"), "55:26:CF:D5:38:74");
+        let k_x4 = canonical_dismiss_key(0x20DC, Some(0x4DD2), Some("20:18:5B:7B:C9:F9"), "55:18:5B:7B:C9:F9");
+        let k_f7_a = canonical_dismiss_key(0x2107, Some(0x8F4A), Some("50:1B:6A:FC:55:8D"), "6F:4D:D1:10:93:A0");
+        let k_f7_b = canonical_dismiss_key(0x2107, Some(0x8F4A), Some("50:1B:6A:FC:55:8D"), "6E:7C:99:EC:7E:F0");
+        assert_ne!(k_bb3, k_x4);
+        assert_ne!(k_x4, k_f7_a);
+        assert_eq!(k_f7_a, k_f7_b, "Flip 7 com MAC BLE rotacionado deve mapear para a mesma chave canonica");
     }
 
     #[test]

@@ -21,6 +21,7 @@ const state = {
   speakers: [],
   otherPeripherals: [],
   activeBleMac: null,
+  openSessionMacs: [],
   dismissedCount: 0,
   detail: null,
   logs: [],
@@ -29,8 +30,8 @@ const state = {
   eqDraft5: [0, 0, 0, 0, 0],
   eqDraft7: [0, 0, 0, 0, 0, 0, 0],
   eqActiveCategory: null,
-  appVersion: "1.1.5",
-  appBuild: 7,
+  appVersion: "1.1.6",
+  appBuild: 8,
   updateInfo: null,
   updateDownloading: false,
   updateReady: false,
@@ -115,11 +116,18 @@ async function fetchSnapshot() {
     state.speakers = snap.speakers || [];
     state.otherPeripherals = snap.other_peripherals || [];
     state.activeBleMac = snap.active_ble_mac || null;
+    state.openSessionMacs = snap.open_session_macs || [];
     state.dismissedCount = snap.dismissed_count || 0;
     state.logs = snap.logs || [];
 
     document.getElementById("navProductsCount").textContent = String(state.speakers.length);
-    document.getElementById("navActiveSessionDot").classList.toggle("hidden", !state.activeBleMac);
+    const liveDot = document.getElementById("navActiveSessionDot");
+    const openCount = state.openSessionMacs.length;
+    liveDot.classList.toggle("hidden", openCount === 0);
+    liveDot.title =
+      openCount > 1
+        ? `${openCount} sessões BLE simultâneas abertas`
+        : "Sessão BLE aberta";
 
     const restoreBtn = document.getElementById("restoreDismissedBtn");
     const restoreLbl = document.getElementById("restoreDismissedLabel");
@@ -203,10 +211,17 @@ function renderActiveDock() {
   const bat = getBatteryInfo(focusSpeaker);
   const inGroup = focusSpeaker.role === "Master" || focusSpeaker.role === "Slave" || focusSpeaker.auracast_active;
   const statusPieces = [];
-  if (focusSpeaker.is_gatt_session_open) statusPieces.push("Sessão BLE ativa");
-  else if (focusSpeaker.is_a2dp_connected) statusPieces.push("Áudio PC (A2DP)");
-  else if (focusSpeaker.is_ble_connectable) statusPieces.push("BLE pronto");
-  else if (inGroup) statusPieces.push("Em grupo");
+  if (state.openSessionMacs.length > 1) {
+    statusPieces.push(`${state.openSessionMacs.length} sessões BLE ativas`);
+  } else if (focusSpeaker.is_gatt_session_open) {
+    statusPieces.push("Sessão BLE ativa");
+  } else if (focusSpeaker.is_a2dp_connected) {
+    statusPieces.push("Áudio PC (A2DP)");
+  } else if (focusSpeaker.is_ble_connectable) {
+    statusPieces.push("BLE pronto");
+  } else if (inGroup) {
+    statusPieces.push("Em grupo");
+  }
   statusPieces.push(`${bat.label}${bat.charging ? " ⚡" : ""}`);
   if (focusSpeaker.firmware) statusPieces.push(`FW ${focusSpeaker.firmware}`);
 
@@ -255,10 +270,12 @@ function renderActiveDock() {
   });
 
   document.getElementById("dockDisconnectBtn")?.addEventListener("click", async () => {
-    await invoke("disconnect_active_speaker");
-    state.detail = null;
-    renderDetail();
-    showToast("Sessão BLE encerrada");
+    await invoke("disconnect_active_speaker", { bleMac: focusSpeaker.ble_mac });
+    if (state.detail && state.detail.ble_mac.toLowerCase() === focusSpeaker.ble_mac.toLowerCase()) {
+      state.detail = null;
+      renderDetail();
+    }
+    showToast(`Sessão BLE de ${focusSpeaker.display_name} encerrada`);
     await fetchSnapshot();
   });
 }
@@ -479,32 +496,79 @@ function renderPartyTogether() {
 
   const mainInGroup = inGroup.some((g) => g.ble_mac === mainSpeaker.ble_mac);
   const canControlMain = mainSpeaker.is_ble_connectable || mainSpeaker.is_gatt_session_open;
+  const anyControllableInGroup = inGroup.some((s) => s.is_gatt_session_open || s.is_ble_connectable);
+  const pbAllLockedByFirmware = isPB && inGroup.length > 0 && !anyControllableInGroup;
+  const auracastLiveMulti = !isPB && inGroup.length >= 2 && anyControllableInGroup;
+
+  // Ordem para pareamento em 1 clique: caixa principal/A2DP primeiro, parceiras depois
+  const groupStartMacs = [
+    mainSpeaker.ble_mac,
+    ...compatible.filter((s) => s.ble_mac !== mainSpeaker.ble_mac).map((s) => s.ble_mac),
+  ];
+  const groupStopMacs = inGroup.map((s) => s.ble_mac);
+  const allCompatibleInGroup = compatible.length >= 2 && inGroup.length >= compatible.length;
+
   const resyncTarget =
     (isPB ? compatible.find((s) => s.slug === "boombox3" && (s.is_gatt_session_open || s.is_ble_connectable)) : null) ||
     (canControlMain ? mainSpeaker : compatible.find((s) => s.is_gatt_session_open || s.is_ble_connectable)) ||
     mainSpeaker;
 
-  radarActions.innerHTML = `
-    ${
-      !mainInGroup
-        ? `<button class="btn-primary" id="partyStartMainBtn">
-             ${isPB ? SVG.partyboost : SVG.auracast}
-             <span>Ativar ${protoTitle} em ${escapeHtml(mainSpeaker.display_name)}</span>
-           </button>`
-        : `<button class="btn-danger" id="partyStopMainBtn" title="Envia comando AA 6A 01 00 para desligar ${protoTitle}">
-             <span>Desligar ${protoTitle} em ${escapeHtml(mainSpeaker.display_name)}</span>
-           </button>
-           <button class="btn-secondary" id="partyResyncBtn" title="Desliga e religa automaticamente o ${protoTitle} (OFF → 900ms → ON) para forçar sincronia entre as caixas">
-             <span>Reiniciar ${protoTitle} (${escapeHtml(resyncTarget.display_name)})</span>
-           </button>`
+  const actionBtns = [];
+  if (compatible.length >= 2 && !allCompatibleInGroup) {
+    actionBtns.push(`
+      <button class="btn-primary" id="partyStartAllBtn" title="Abre sessões BLE simultâneas e conecta todas as caixas compatíveis com 1 clique">
+        ${isPB ? SVG.partyboost : SVG.auracast}
+        <span>Conectar Grupo ${protoTitle} (${compatible.length} caixas)</span>
+      </button>
+    `);
+  }
+  if (!mainInGroup) {
+    actionBtns.push(`
+      <button class="${compatible.length >= 2 ? "btn-secondary" : "btn-primary"}" id="partyStartMainBtn">
+        ${isPB ? SVG.partyboost : SVG.auracast}
+        <span>Ativar ${protoTitle} só em ${escapeHtml(mainSpeaker.display_name)}</span>
+      </button>
+    `);
+  } else {
+    if (inGroup.length >= 2 && anyControllableInGroup) {
+      actionBtns.push(`
+        <button class="btn-danger" id="partyStopAllBtn" title="Desliga ${protoTitle} em todas as caixas conectadas do grupo">
+          <span>Desligar Grupo ${protoTitle} (${inGroup.length} caixas)</span>
+        </button>
+      `);
+    } else if (canControlMain) {
+      actionBtns.push(`
+        <button class="btn-danger" id="partyStopMainBtn" title="Envia comando AA 6A 01 00 para desligar ${protoTitle}">
+          <span>Desligar ${protoTitle} em ${escapeHtml(mainSpeaker.display_name)}</span>
+        </button>
+      `);
     }
-    ${
-      hasMasterConflict
-        ? `<div class="conflict-hint">⚠️ Ambas as caixas estão em modo Master sem sincronizar. Clique em <strong>Reiniciar ${protoTitle}</strong> acima para conectá-las.</div>`
-        : ""
+    if (isPB && (resyncTarget.is_gatt_session_open || resyncTarget.is_ble_connectable)) {
+      actionBtns.push(`
+        <button class="btn-secondary" id="partyResyncBtn" title="Desliga e religa automaticamente o ${protoTitle} (OFF → 900ms → ON) para forçar sincronia entre as caixas">
+          <span>Reiniciar ${protoTitle} (${escapeHtml(resyncTarget.display_name)})</span>
+        </button>
+      `);
     }
-  `;
+  }
 
+  let hintHtml = "";
+  if (hasMasterConflict) {
+    hintHtml = `<div class="conflict-hint">⚠️ Ambas as caixas estão em modo Master sem sincronizar. Clique em <strong>Reiniciar ${protoTitle}</strong> acima para conectá-las.</div>`;
+  } else if (pbAllLockedByFirmware) {
+    hintHtml = `<div class="conflict-hint">ℹ️ <strong>Limitação do firmware PartyBoost da JBL:</strong> ao iniciar áudio em grupo, as caixas encerram o Bluetooth LE (ADV_NONCONN) no Windows — não é falha do Auralis. Para encerrar este par com áudio ativo, aperte o botão físico <strong>PartyBoost</strong> na caixa. (No <strong>Auracast</strong>, o controle segue 100% pelo PC.)</div>`;
+  } else if (auracastLiveMulti) {
+    hintHtml = `<div class="conflict-hint info-good">✓ <strong>Auracast ao vivo com sessões BLE simultâneas:</strong> bateria real, EQ e desligamento de todas as caixas continuam 100% controláveis pelo PC mesmo com áudio tocando.</div>`;
+  }
+
+  radarActions.innerHTML = `${actionBtns.join("")}${hintHtml}`;
+
+  document.getElementById("partyStartAllBtn")?.addEventListener("click", () =>
+    triggerStartMultiGroup(state.partyProto, groupStartMacs)
+  );
+  document.getElementById("partyStopAllBtn")?.addEventListener("click", () =>
+    triggerStopMultiGroup(state.partyProto, groupStopMacs)
+  );
   document.getElementById("partyStartMainBtn")?.addEventListener("click", () =>
     triggerLinkMode(mainSpeaker.ble_mac, state.partyProto, false, `${protoTitle} ativado em ${mainSpeaker.display_name}`)
   );
@@ -689,9 +753,15 @@ function renderDetail() {
   document.getElementById("detailDisconnectBtn").classList.toggle("hidden", !d.gatt_session_open);
 
   const protoDesc = document.getElementById("detailProtoDesc");
-  if (d.group_locked) {
+  if (d.partyboost_firmware_locked) {
+    protoDesc.textContent =
+      "Limitação do firmware PartyBoost da JBL: ao tocar áudio em grupo, a caixa encerra o BLE no Windows (não é erro do Auralis). Você pode ver o EQ salvo ao lado; para sair do PartyBoost com áudio tocando, use o botão físico na caixa.";
+  } else if (d.group_locked) {
     protoDesc.textContent =
       "O firmware trava edições de EQ enquanto está em grupo. Você pode visualizar o EQ atual ao lado e gerenciar o grupo abaixo.";
+  } else if (d.auracast_active && d.gatt_session_open) {
+    protoDesc.textContent =
+      "Auracast ativo com túnel BLE aberto — bateria, EQ e desligamento 100% controláveis pelo PC.";
   } else {
     protoDesc.textContent = "Protocolos compatíveis com este hardware (comandos diretos na caixa)";
   }
@@ -1033,6 +1103,56 @@ async function triggerLinkMode(bleMac, mode, isSecondary, okMessage) {
   }
 }
 
+async function triggerStartMultiGroup(protocol, bleMacs) {
+  if (state.busy) return;
+  state.busy = true;
+  const label = protocol === "auracast" ? "Auracast" : "PartyBoost";
+  showToast(`Abrindo túneis BLE simultâneos e conectando ${bleMacs.length} caixas em ${label}...`);
+  try {
+    const res = await invoke("start_multi_group", { protocol, bleMacs });
+    showToast(res.message || `Grupo ${label} conectado!`);
+    if (state.detail) {
+      const updated = await invoke("open_speaker_panel", { bleMac: state.detail.ble_mac }).catch(() => null);
+      if (updated) {
+        state.detail = updated;
+        syncDetailDrafts(updated);
+        renderDetail();
+      }
+    }
+    await fetchSnapshot();
+  } catch (e) {
+    showToast(`${e}`, true);
+    await fetchSnapshot();
+  } finally {
+    state.busy = false;
+  }
+}
+
+async function triggerStopMultiGroup(protocol, bleMacs) {
+  if (state.busy) return;
+  state.busy = true;
+  const label = protocol === "auracast" ? "Auracast" : "PartyBoost";
+  showToast(`Desligando ${label} nas caixas do grupo...`);
+  try {
+    const res = await invoke("stop_multi_group", { protocol, bleMacs });
+    showToast(res.message || `Grupo ${label} desligado!`);
+    if (state.detail) {
+      const updated = await invoke("open_speaker_panel", { bleMac: state.detail.ble_mac }).catch(() => null);
+      if (updated) {
+        state.detail = updated;
+        syncDetailDrafts(updated);
+        renderDetail();
+      }
+    }
+    await fetchSnapshot();
+  } catch (e) {
+    showToast(`${e}`, true);
+    await fetchSnapshot();
+  } finally {
+    state.busy = false;
+  }
+}
+
 async function triggerResyncLink(bleMac, mode, speakerName) {
   if (state.busy) return;
   state.busy = true;
@@ -1125,24 +1245,26 @@ document.getElementById("detailRefreshBtn").addEventListener("click", async () =
   state.busy = true;
   try {
     const d = state.detail.gatt_session_open
-      ? await invoke("refresh_active_speaker")
+      ? await invoke("refresh_active_speaker", { bleMac: state.detail.ble_mac })
       : await invoke("open_speaker_panel", { bleMac: state.detail.ble_mac });
     if (d) {
       state.detail = d;
       syncDetailDrafts(d);
       renderDetail();
-      showToast(d.gatt_session_open ? "Status sincronizado direto da caixa" : "Dados atualizados (BLE ainda travado em grupo)");
+      showToast(d.gatt_session_open ? "Status sincronizado direto da caixa" : "Dados atualizados (firmware PartyBoost trava BLE durante áudio)");
     }
     await fetchSnapshot();
   } catch (e) {
     showToast(`Erro ao sincronizar: ${e}`, true);
+    await fetchSnapshot();
   } finally {
     state.busy = false;
   }
 });
 
 document.getElementById("detailDisconnectBtn").addEventListener("click", async () => {
-  await invoke("disconnect_active_speaker");
+  const mac = state.detail ? state.detail.ble_mac : null;
+  await invoke("disconnect_active_speaker", { bleMac: mac });
   state.detail = null;
   renderDetail();
   setTab("products");

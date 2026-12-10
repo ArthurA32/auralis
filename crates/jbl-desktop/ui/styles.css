@@ -1563,8 +1563,15 @@ input:checked + .slider:before {
   background: rgba(212, 175, 122, 0.12);
   border: 1px solid rgba(212, 175, 122, 0.36);
   border-radius: 10px;
-  padding: 8px 12px;
+  padding: 9px 13px;
   margin-top: 2px;
+  line-height: 1.45;
+}
+
+.conflict-hint.info-good {
+  color: #B9E8CE;
+  background: rgba(94, 194, 138, 0.11);
+  border-color: rgba(94, 194, 138, 0.34);
 }
 
 .eq-card.readonly-eq .eq-vslider {

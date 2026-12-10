@@ -15,7 +15,7 @@ SetCompressor /SOLID lzma
 !define APP_PUBLISHER "ArthurA32"
 !define APP_WEBSITE "https://github.com/ArthurA32/auralis"
 !ifndef APP_VERSION
-  !define APP_VERSION "1.1.2"
+  !define APP_VERSION "1.1.6"
 !endif
 !ifndef OUTPUT_FILE
   !define OUTPUT_FILE "..\dist\Auralis_Setup_x64.exe"

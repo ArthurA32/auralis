@@ -59,6 +59,9 @@ enum Commands {
         target: String,
         #[arg(value_enum)]
         state: ToggleState,
+        /// Se informado, mantem a conexao BLE aberta por N segundos e depois desliga automaticamente
+        #[arg(long)]
+        hold_and_off: Option<u64>,
     },
     /// Le ou ajusta Equalizador original
     Eq {
@@ -76,6 +79,14 @@ enum Commands {
     Diag {
         /// MAC BLE direto (ex: 55:26:CF:D5:38:74) ou nome (boombox, xtreme)
         target: String,
+    },
+    /// Teste cientifico simultaneo: abre BLE em 2 caixas, liga PartyBoost ou Auracast em ambas, segura Ns, testa bateria/EQ/role e desliga ambas!
+    PairTest {
+        #[arg(long, default_value_t = 12)]
+        hold_secs: u64,
+        /// Se informado, testa Auracast em Xtreme 4 + Flip 7 (padrao: PartyBoost em Boombox 3 + Xtreme 4)
+        #[arg(long, default_value_t = false)]
+        auracast: bool,
     },
 }
 
@@ -138,6 +149,11 @@ fn print_frames(frames: &[AaFrame]) {
 }
 
 async fn resolve_target(target: &str) -> Result<(u64, bool, Option<u16>, String), String> {
+    // Se o usuario passou MAC direto (XX:XX:XX:XX:XX:XX), conecta direto sem exigir scan ADV_IND!
+    if let Some(mac) = parse_mac_str(target) {
+        return Ok((mac, true, None, format_mac(mac)));
+    }
+
     println!("Localizando '{}' via BLE (early-exit ate 12s)...", target);
     let matched = find_jbl_speaker(target.to_string(), Duration::from_secs(12))
         .await
@@ -156,10 +172,6 @@ async fn resolve_target(target: &str) -> Result<(u64, bool, Option<u16>, String)
             Some(sp.adv.pid),
             format!("{} ({})", sp.model_name, sp.ble_mac),
         ));
-    }
-
-    if let Some(mac) = parse_mac_str(target) {
-        return Ok((mac, true, None, format_mac(mac)));
     }
 
     Err(format!(
@@ -397,7 +409,11 @@ async fn main() {
             session.close();
         }
 
-        Commands::Auracast { target, state } => {
+        Commands::Auracast {
+            target,
+            state,
+            hold_and_off,
+        } => {
             let mode = match state {
                 ToggleState::On => LinkMode::Auracast,
                 ToggleState::Off => LinkMode::Off,
@@ -418,7 +434,24 @@ async fn main() {
             };
             println!("Enviando Auracast {:?} para {}...", mode, label);
             match session.set_link_mode(mode).await {
-                Ok(frames) => print_frames(&frames),
+                Ok(frames) => {
+                    print_frames(&frames);
+                    if let Some(secs) = hold_and_off {
+                        println!(
+                            "Mantendo sessao BLE aberta por {}s para validar se permanece viva em Auracast...",
+                            secs
+                        );
+                        tokio::time::sleep(Duration::from_secs(secs)).await;
+                        println!("Enviando Auracast OFF pela MESMA sessao BLE...");
+                        match session.set_link_mode(LinkMode::Off).await {
+                            Ok(off_frames) => {
+                                println!("SUCESSO! Conexao BLE sobreviveu ao Auracast!");
+                                print_frames(&off_frames);
+                            }
+                            Err(e) => eprintln!("FALHA ao enviar OFF na mesma sessao: {e}"),
+                        }
+                    }
+                }
                 Err(e) => eprintln!("ERRO: {e}"),
             }
             session.close();
@@ -593,6 +626,83 @@ async fn main() {
 
             session.close();
             println!("\n=== Diagnostico finalizado em {} ===", label);
+        }
+
+        Commands::PairTest {
+            hold_secs,
+            auracast,
+        } => {
+            let (q1, q2, mode, label_mode) = if auracast {
+                ("xtreme", "flip", LinkMode::Auracast, "AURACAST (XTREME 4 + FLIP 7)")
+            } else {
+                ("boombox", "xtreme", LinkMode::PartyBoost, "PARTYBOOST (BOOMBOX 3 + XTREME 4)")
+            };
+            println!("=== TESTE SIMULTANEO: SESSOES BLE EM {} ===", label_mode);
+            let (addr_1, rand_1, pid_1, lbl_1) = match resolve_target(q1).await {
+                Ok(v) => v,
+                Err(e) => { eprintln!("ERRO {q1}: {e}"); std::process::exit(1); }
+            };
+            let (addr_2, rand_2, pid_2, lbl_2) = match resolve_target(q2).await {
+                Ok(v) => v,
+                Err(e) => { eprintln!("ERRO {q2}: {e}"); std::process::exit(1); }
+            };
+
+            println!("\n[1] Abrindo 2 sessoes BLE simultaneas...");
+            let mut s1 = match JblSpeakerSession::connect(addr_1, rand_1, pid_1).await {
+                Ok(s) => { println!("  OK #1: {lbl_1}"); s }
+                Err(e) => { eprintln!("  ERRO #1 GATT: {e}"); std::process::exit(1); }
+            };
+            let mut s2 = match JblSpeakerSession::connect(addr_2, rand_2, pid_2).await {
+                Ok(s) => { println!("  OK #2: {lbl_2}"); s }
+                Err(e) => { eprintln!("  ERRO #2 GATT: {e}"); s1.close(); std::process::exit(1); }
+            };
+
+            println!("\n[2] Ligando {:?} nas DUAS mantendo ambos os tuneis BLE abertos...", mode);
+            match s1.set_link_mode(mode).await {
+                Ok(f) => { println!("  {lbl_1} {:?} ON:", mode); print_frames(&f); }
+                Err(e) => println!("  ERRO {lbl_1} ON: {e}"),
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            match s2.set_link_mode(mode).await {
+                Ok(f) => { println!("  {lbl_2} {:?} ON:", mode); print_frames(&f); }
+                Err(e) => println!("  ERRO {lbl_2} ON: {e}"),
+            }
+
+            println!("\n[3] Aguardando {}s com audio tocando no grupo {:?}...", hold_secs, mode);
+            tokio::time::sleep(Duration::from_secs(hold_secs)).await;
+
+            println!("\n[4] TESTE DE SOBREVIVENCIA COM AS DUAS EM GRUPO:");
+            println!("  -- {lbl_1} --");
+            println!("     role:    {:?}", s1.read_role().await);
+            println!("     battery: {:?}", s1.read_battery().await);
+            if auracast {
+                println!("     eq:      {:?}", s1.read_advanced_eq().await.map(|(eq, _)| eq));
+            } else {
+                println!("     eq:      {:?}", s1.read_simple_eq().await.map(|(eq, _)| eq));
+            }
+            println!("  -- {lbl_2} --");
+            println!("     role:    {:?}", s2.read_role().await);
+            println!("     battery: {:?}", s2.read_battery().await);
+            if auracast {
+                println!("     eq:      {:?}", s2.read_flip7_eq().await.map(|(eq, _)| eq));
+            } else {
+                println!("     eq:      {:?}", s2.read_advanced_eq().await.map(|(eq, _)| eq));
+            }
+
+            println!("\n[5] Desligando {:?} nas DUAS pelos MESMOS tuneis BLE...", mode);
+            match s2.set_link_mode(LinkMode::Off).await {
+                Ok(f) => { println!("  {lbl_2} OFF OK:"); print_frames(&f); }
+                Err(e) => println!("  ERRO {lbl_2} OFF: {e}"),
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            match s1.set_link_mode(LinkMode::Off).await {
+                Ok(f) => { println!("  {lbl_1} OFF OK:"); print_frames(&f); }
+                Err(e) => println!("  ERRO {lbl_1} OFF: {e}"),
+            }
+
+            s2.close();
+            s1.close();
+            println!("\n=== TESTE SIMULTANEO FINALIZADO ===");
         }
     }
 }

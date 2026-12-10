@@ -53,6 +53,13 @@ pub enum ControlError {
     NoResponse(&'static str),
 }
 
+impl ControlError {
+    /// Retorna `true` se o erro indica que o firmware encerrou o túnel BLE GATT (`RO_E_CLOSED` / `Unreachable`).
+    pub fn is_session_dead(&self) -> bool {
+        matches!(self, Self::Gatt(g) if g.is_session_dead())
+    }
+}
+
 pub struct JblSpeakerSession {
     conn: JblGattConnection,
     pid: Option<u16>,

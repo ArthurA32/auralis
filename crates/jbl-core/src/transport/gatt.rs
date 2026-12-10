@@ -31,10 +31,20 @@ pub const EXCELPOINT_RX_GUID: GUID = GUID::from_u128(0x65786365_6c70_6f69_6e74_2
 // 65786365-6c70-6f69-6e74-2e636f6d0002 (TX Write: PC -> Speaker)
 pub const EXCELPOINT_TX_GUID: GUID = GUID::from_u128(0x65786365_6c70_6f69_6e74_2e636f6d0002);
 
+/// Código HRESULT WinRT `RO_E_CLOSED` ("O objeto foi fechado."), emitido pelo Windows
+/// quando o firmware PartyBoost da JBL encerra abruptamente a conexão BLE ao iniciar áudio em grupo.
+pub const HRESULT_RO_E_CLOSED: u32 = 0x8000_0013;
+
+pub fn is_winrt_closed_hresult(code: u32) -> bool {
+    code == HRESULT_RO_E_CLOSED
+}
+
 #[derive(Debug, Error)]
 pub enum GattError {
     #[error("Erro WinRT GATT: {0}")]
     WinRt(#[from] windows::core::Error),
+    #[error("Sessao BLE encerrada pelo firmware da caixa (RO_E_CLOSED / 0x80000013)")]
+    SessionClosedBySpeaker,
     #[error("Caixa inacessivel no BLE (pode estar em modo ADV_NONCONN_IND ou desligada)")]
     Unreachable,
     #[error("Servico GATT Harman (excelpoint.com) nao encontrado na caixa")]
@@ -49,6 +59,19 @@ pub enum GattError {
     Timeout,
     #[error("Falha interna de thread: {0}")]
     Join(String),
+}
+
+impl GattError {
+    /// Retorna `true` quando o túnel BLE GATT foi encerrado pelo firmware da caixa ou ficou inacessível
+    /// (caso típico do PartyBoost da JBL ao iniciar streaming de áudio em par: `RO_E_CLOSED 0x80000013`).
+    pub fn is_session_dead(&self) -> bool {
+        match self {
+            Self::SessionClosedBySpeaker | Self::Unreachable => true,
+            Self::WriteFailed(st) => *st == GattCommunicationStatus::Unreachable,
+            Self::WinRt(e) => is_winrt_closed_hresult(e.code().0 as u32),
+            _ => false,
+        }
+    }
 }
 
 /// Conexao GATT ativa com uma caixa JBL. Fecha explicitamente todos os handles no `close()` e `Drop`.
@@ -301,21 +324,50 @@ impl JblGattConnection {
             let writer = DataWriter::new()?;
             writer.WriteBytes(&data)?;
             let buf = writer.DetachBuffer()?;
-            if let Ok(op) = tx_c.WriteValueWithResultAndOptionAsync(&buf, first_opt) {
-                if let Ok(res) = op.get() {
-                    if res.Status().ok() == Some(GattCommunicationStatus::Success) {
-                        return Ok(());
+            match tx_c.WriteValueWithResultAndOptionAsync(&buf, first_opt) {
+                Ok(op) => match op.get() {
+                    Ok(res) => {
+                        if res.Status().ok() == Some(GattCommunicationStatus::Success) {
+                            return Ok(());
+                        }
                     }
+                    Err(e) if is_winrt_closed_hresult(e.code().0 as u32) => {
+                        return Err(GattError::SessionClosedBySpeaker);
+                    }
+                    Err(_) => {}
+                },
+                Err(e) if is_winrt_closed_hresult(e.code().0 as u32) => {
+                    return Err(GattError::SessionClosedBySpeaker);
                 }
+                Err(_) => {}
             }
 
             let writer2 = DataWriter::new()?;
             writer2.WriteBytes(&data)?;
             let buf2 = writer2.DetachBuffer()?;
-            let res2 = tx_c
-                .WriteValueWithResultAndOptionAsync(&buf2, second_opt)?
-                .get()?;
-            let status2 = res2.Status()?;
+            let op2 = tx_c
+                .WriteValueWithResultAndOptionAsync(&buf2, second_opt)
+                .map_err(|e| {
+                    if is_winrt_closed_hresult(e.code().0 as u32) {
+                        GattError::SessionClosedBySpeaker
+                    } else {
+                        GattError::WinRt(e)
+                    }
+                })?;
+            let res2 = op2.get().map_err(|e| {
+                if is_winrt_closed_hresult(e.code().0 as u32) {
+                    GattError::SessionClosedBySpeaker
+                } else {
+                    GattError::WinRt(e)
+                }
+            })?;
+            let status2 = res2.Status().map_err(|e| {
+                if is_winrt_closed_hresult(e.code().0 as u32) {
+                    GattError::SessionClosedBySpeaker
+                } else {
+                    GattError::WinRt(e)
+                }
+            })?;
             if status2 == GattCommunicationStatus::Success {
                 Ok(())
             } else {
@@ -460,5 +512,16 @@ mod tests {
         );
         assert_eq!(first, GattWriteOption::WriteWithoutResponse);
         assert_eq!(second, GattWriteOption::WriteWithResponse);
+    }
+
+    #[test]
+    fn detects_ro_e_closed_and_dead_gatt_session_errors() {
+        assert!(is_winrt_closed_hresult(0x8000_0013));
+        assert!(!is_winrt_closed_hresult(0x8007_0005));
+        assert!(GattError::SessionClosedBySpeaker.is_session_dead());
+        assert!(GattError::Unreachable.is_session_dead());
+        assert!(GattError::WriteFailed(GattCommunicationStatus::Unreachable).is_session_dead());
+        assert!(!GattError::Timeout.is_session_dead());
+        assert!(!GattError::WriteFailed(GattCommunicationStatus::ProtocolError).is_session_dead());
     }
 }
