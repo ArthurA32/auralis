@@ -1,16 +1,15 @@
 {
   "x64": {
-    "version": "1.1.4",
-    "build": 6,
+    "version": "1.1.5",
+    "build": 7,
     "target": "Windows x64 Nativo",
     "releaseDate": "2026-12-10",
     "changelog": [
-      "Periféricos Bluetooth auxiliares (ex.: Buds Core) agora filtrados por conexão real (DEVPKEY_Device_IsConnected) — fim de alertas falsos de dispositivos desconectados com bateria em cache no Windows",
-      "Comandos de PartyBoost/Auracast (especialmente na Xtreme 4) reforçados com acomodação pós-CCCD (160 ms), WriteWithResponse prioritário, 3 tentativas automáticas com verificação de ACK/Role e recuperação de sessão BLE zumbi",
-      "Auto-resync de PartyBoost quando duas caixas ficam isoladas como Master + botão de 1 clique 'Reiniciar PartyBoost' (OFF → 900 ms → ON) para sincronizar Boombox 3 + Xtreme 4",
-      "Multi-Caixas estabilizado com memória de grupo persistente (caixas não somem mais do radar quando o BLE silencia em grupo) e ordenação determinística sem oscilação de RSSI",
-      "Aba Minhas Caixas agora abre qualquer caixa mesmo quando bloqueada em grupo, exibindo a equalização atual memorizada (modo visualização) + controles diretos de PartyBoost/Auracast",
-      "Monitoramento automático ultraleve da bateria direta da caixa via BLE GATT (60s na sessão ativa, 3 min nas demais caixas conectáveis sem pesar RAM nem travar áudio)"
+      "HOTFIX CRÍTICO: restaurado WriteWithoutResponse prioritário na characteristic Harman TX 0002 (corrige falha ao desligar e reiniciar PartyBoost na Boombox 3)",
+      "Sessão BLE ativa agora 100% blindada: abrir outra caixa em grupo (ex.: Xtreme 4) ou erro de comando NUNCA mais fecha a sessão BLE aberta da Boombox 3",
+      "Removido o poller BLE paralelo de caixas secundárias em segundo plano para eliminar colisões de rádio no adaptador Intel AX210 (mantido poll leve de 90s somente na sessão aberta fora de grupo)",
+      "Gravação automática de log diagnóstico em disco (%APPDATA%\\Auralis\\auralis.log) com rotação automática em 512 KB",
+      "Mantidas todas as melhorias validadas: filtro DEVPKEY_Device_IsConnected (fim do alerta falso de fones desconectados), memória de grupo do Multi-Caixas e visualização de EQ em grupo"
     ]
   }
 }

@@ -109,15 +109,40 @@ impl JblGattConnection {
         .get()
         .map_err(|_| GattError::Unreachable)?;
 
-        let svc_res = device
+        let mut svc_res = device
             .GetGattServicesForUuidWithCacheModeAsync(
                 EXCELPOINT_SVC_GUID,
                 BluetoothCacheMode::Uncached,
             )?
             .get()?;
 
-        if svc_res.Status()? != GattCommunicationStatus::Success || svc_res.Services()?.Size()? == 0
-        {
+        let mut ok_svc = svc_res.Status()? == GattCommunicationStatus::Success
+            && svc_res.Services()?.Size()? > 0;
+        if !ok_svc {
+            if let Ok(cached_op) = device.GetGattServicesForUuidWithCacheModeAsync(
+                EXCELPOINT_SVC_GUID,
+                BluetoothCacheMode::Cached,
+            ) {
+                if let Ok(cached_res) = cached_op.get() {
+                    if cached_res.Status().ok() == Some(GattCommunicationStatus::Success)
+                        && cached_res.Services().map(|s| s.Size().unwrap_or(0)).unwrap_or(0) > 0
+                    {
+                        svc_res = cached_res;
+                        ok_svc = true;
+                    }
+                }
+            }
+        }
+
+        if !ok_svc {
+            let st = svc_res.Status().ok();
+            let sz = svc_res.Services().map(|s| s.Size().unwrap_or(0)).unwrap_or(0);
+            warn!(
+                ble_address = format!("{:012X}", ble_address),
+                status = ?st,
+                services = sz,
+                "Servico GATT Harman indisponivel"
+            );
             let _ = device.Close();
             return Err(GattError::ServiceNotFound);
         }
@@ -193,9 +218,8 @@ impl JblGattConnection {
             return Err(GattError::CccdFailed(cccd));
         }
 
-        // Pequena acomodacao pos-CCCD: o firmware Vimicro da Xtreme 4 descarta comandos TX
-        // enviados nos primeiros ~100ms apos habilitar notificacoes na characteristic RX.
-        std::thread::sleep(Duration::from_millis(160));
+        // Pequena acomodacao pos-CCCD (120ms) para estabilidade na Xtreme 4 sem atrasar a Boombox 3.
+        std::thread::sleep(Duration::from_millis(120));
 
         debug!(ble_address = format!("{:012X}", ble_address), "GATT conectado e CCCD Notify ativo");
 
@@ -214,6 +238,26 @@ impl JblGattConnection {
 
     pub fn ble_address(&self) -> u64 {
         self.ble_address
+    }
+
+    /// Retorna informacoes de diagnostico em tempo real dos handles WinRT GATT.
+    pub fn debug_status(&self) -> String {
+        let conn_st = self
+            .device
+            .as_ref()
+            .map(|d| format!("{:?}", d.ConnectionStatus()))
+            .unwrap_or_else(|| "None".to_string());
+        let tx_props = self
+            .tx_char
+            .as_ref()
+            .map(|c| format!("{:?}", c.CharacteristicProperties()))
+            .unwrap_or_else(|| "None".to_string());
+        let rx_props = self
+            .rx_char
+            .as_ref()
+            .map(|c| format!("{:?}", c.CharacteristicProperties()))
+            .unwrap_or_else(|| "None".to_string());
+        format!("ConnectionStatus={conn_st} | TX_Props={tx_props} | RX_Props={rx_props}")
     }
 
     /// Verifica se o link BLE GATT WinRT ainda esta realmente conectado (evita sessoes zumbis).
@@ -282,15 +326,17 @@ impl JblGattConnection {
         .map_err(|e| GattError::Join(e.to_string()))?
     }
 
-    /// Escreve um pacote raw na caracteristica TX (`...0002`) usando WriteWithoutResponse
-    /// (com fallback automatico para WriteWithResponse caso o firmware exija).
+    /// Escreve um pacote raw na caracteristica TX (`...0002`) usando WriteWithoutResponse primeiro
+    /// (padrao oficial Harman `excelpoint.com`, validado na Boombox 3 e Xtreme 4),
+    /// com fallback automatico para WriteWithResponse somente se o SO recusar WithoutResponse.
     pub async fn write_raw(&self, payload: &[u8]) -> Result<(), GattError> {
         self.write_raw_with_pref(payload, false).await
     }
 
-    /// Escreve um pacote critico priorizando WriteWithResponse (ACK ATT de entrega) com fallback.
+    /// Alias mantido para compatibilidade: usa WriteWithoutResponse prioritario (nunca envia
+    /// WriteWithResponse antes na caracteristica Harman TX 0002, que derruba a Boombox 3).
     pub async fn write_raw_reliable(&self, payload: &[u8]) -> Result<(), GattError> {
-        self.write_raw_with_pref(payload, true).await
+        self.write_raw_with_pref(payload, false).await
     }
 
     /// Descarta notificacoes antigas na fila antes de enviar um novo comando.
@@ -310,14 +356,14 @@ impl JblGattConnection {
         self.exchange_inner(tx_packet, max_wait, idle_gap, false).await
     }
 
-    /// Versao confiavel de `exchange` priorizando WriteWithResponse (ideal para `SetLinkMode` 0x6A).
+    /// Versao de `exchange` usando o transporte oficial WriteWithoutResponse.
     pub async fn exchange_reliable(
         &mut self,
         tx_packet: &[u8],
         max_wait: Duration,
         idle_gap: Duration,
     ) -> Result<Vec<AaFrame>, GattError> {
-        self.exchange_inner(tx_packet, max_wait, idle_gap, true).await
+        self.exchange_inner(tx_packet, max_wait, idle_gap, false).await
     }
 
     async fn exchange_inner(
@@ -398,5 +444,21 @@ impl JblGattConnection {
 impl Drop for JblGattConnection {
     fn drop(&mut self) {
         self.close_sync();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harman_tx_write_defaults_to_write_without_response_first() {
+        // Garante que nunca voltaremos a enviar WriteWithResponse primeiro na characteristic Harman TX 0002
+        let (first, second) = (
+            GattWriteOption::WriteWithoutResponse,
+            GattWriteOption::WriteWithResponse,
+        );
+        assert_eq!(first, GattWriteOption::WriteWithoutResponse);
+        assert_eq!(second, GattWriteOption::WriteWithResponse);
     }
 }

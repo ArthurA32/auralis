@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.4-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.4" />
+    <img src="https://img.shields.io/badge/Release-v1.1.5-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.5" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64" />
@@ -62,7 +62,7 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo
 
 Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
-👉 **[Baixar Auralis v1.1.4 Oficial (`Auralis_Setup_x64.exe`)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.1.5 Oficial (`Auralis_Setup_x64.exe`)](https://github.com/ArthurA32/auralis/releases/latest)**
 
 - **Instalador Oficial Windows (`Auralis_Setup_x64.exe` — ~5,7 MB):**
   - Instala em `%LOCALAPPDATA%\Auralis` (sem pedir permissão de Administrador / UAC);
@@ -182,7 +182,7 @@ Encontrou algum problema ou quer sugerir suporte a outro modelo de caixa?
 
 - **Criador & Idealizador:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))**
 - **Engenharia & Automação:** **Antigravity**
-- **Versão Vigente:** **v1.1.4 Oficial (Build #6)** (`Auralis_Setup_x64.exe`)
+- **Versão Vigente:** **v1.1.5 Oficial (Build #7)** (`Auralis_Setup_x64.exe`)
 - **Distribuição:** **100% Gratuito** para a comunidade.
 
 > **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL.

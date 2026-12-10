@@ -72,6 +72,11 @@ enum Commands {
         /// Hex sem espacos ou com espacos, ex: "AA1100"
         hex: String,
     },
+    /// Bateria completa de diagnostico ao vivo (bt_battery, ConnectionStatus, TX props, WriteWith vs WriteWithout)
+    Diag {
+        /// MAC BLE direto (ex: 55:26:CF:D5:38:74) ou nome (boombox, xtreme)
+        target: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -523,6 +528,71 @@ async fn main() {
                 Err(e) => eprintln!("ERRO: {e}"),
             }
             session.close();
+        }
+
+        Commands::Diag { target } => {
+            println!("=== [1] Perifericos Bluetooth Conectados (list_windows_bt_batteries) ===");
+            let others = jbl_core::list_windows_bt_batteries();
+            if others.is_empty() {
+                println!("  (nenhum periferico auxiliar conectado reportando bateria — Buds Core desconectado filtrado OK!)");
+            } else {
+                for p in &others {
+                    println!("  - {} ({:?}) = {}% [{}]", p.name, p.mac, p.percent, p.transport);
+                }
+            }
+
+            println!("\n=== [2] Conectando GATT direto em '{}' ===", target);
+            let (addr, is_rand, pid, label) = if let Some(mac) = parse_mac_str(&target) {
+                (mac, true, None, format_mac(mac))
+            } else {
+                match resolve_target(&target).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("ERRO resolve_target: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            };
+
+            let mut session = match JblSpeakerSession::connect(addr, is_rand, pid).await {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("ERRO connect GATT: {e}");
+                    std::process::exit(1);
+                }
+            };
+
+            println!("  GATT status imediato: {}", session.debug_status());
+            println!("  is_connected() = {}", session.is_connected());
+
+            println!("\n=== [3] Teste WriteWithoutResponse (AA 17 00 RoleCheck) ===");
+            match session.test_write_mode(&AaFrame::req_role_check(), false).await {
+                Ok(f) => {
+                    println!("  OK! ({} frames)", f.len());
+                    print_frames(&f);
+                }
+                Err(e) => println!("  ERRO WriteWithoutResponse: {e}"),
+            }
+            println!("  Apos WriteWithout: is_connected() = {} | {}", session.is_connected(), session.debug_status());
+
+            println!("\n=== [4] Teste WriteWithResponse (AA 17 00 RoleCheck) ===");
+            match session.test_write_mode(&AaFrame::req_role_check(), true).await {
+                Ok(f) => {
+                    println!("  OK! ({} frames)", f.len());
+                    print_frames(&f);
+                }
+                Err(e) => println!("  ERRO WriteWithResponse: {e}"),
+            }
+            println!("  Apos WriteWith: is_connected() = {} | {}", session.is_connected(), session.debug_status());
+
+            println!("\n=== [5] Teste Bateria Real (AA 13 02 00 44) ===");
+            match session.read_battery().await {
+                Ok(b) => println!("  Bateria real: {}% (charging={})", b.percent, b.charging),
+                Err(e) => println!("  ERRO read_battery: {e}"),
+            }
+
+            session.close();
+            println!("\n=== Diagnostico finalizado em {} ===", label);
         }
     }
 }

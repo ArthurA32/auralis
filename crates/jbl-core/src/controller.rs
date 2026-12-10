@@ -79,6 +79,27 @@ impl JblSpeakerSession {
         self.conn.is_connected()
     }
 
+    pub fn debug_status(&self) -> String {
+        self.conn.debug_status()
+    }
+
+    pub async fn test_write_mode(
+        &mut self,
+        payload: &[u8],
+        with_response: bool,
+    ) -> Result<Vec<AaFrame>, ControlError> {
+        let frames = if with_response {
+            self.conn
+                .exchange_reliable(payload, Duration::from_millis(1800), Duration::from_millis(350))
+                .await?
+        } else {
+            self.conn
+                .exchange(payload, Duration::from_millis(1800), Duration::from_millis(350))
+                .await?
+        };
+        Ok(frames)
+    }
+
     fn check_link_mode_allowed(&self, mode: LinkMode) -> Result<(), ControlError> {
         let Some(pid) = self.pid else {
             return Ok(());
@@ -255,8 +276,8 @@ impl JblSpeakerSession {
     }
 
     /// Altera o modo de enlace real (`Off` / `PartyBoost` / `Auracast`) via `AA 6A 01 <mode>`
-    /// seguido de `AA 17 00` (`RoleCheckCommand`), com escrita confiavel + retry automatico
-    /// caso a caixa (ex.: Xtreme 4) ignore o primeiro pacote sem responder ACK.
+    /// seguido de `AA 17 00` (`RoleCheckCommand`), usando WriteWithoutResponse (validado na Boombox 3
+    /// e Xtreme 4). Faz no maximo 1 retry automatico apenas se a resposta vier completamente vazia.
     pub async fn set_link_mode(&mut self, mode: LinkMode) -> Result<Vec<AaFrame>, ControlError> {
         // Garante que conhecemos o PID antes de autorizar PartyBoost/Auracast
         if self.pid.is_none() && mode != LinkMode::Off {
@@ -265,93 +286,45 @@ impl JblSpeakerSession {
         self.check_link_mode_allowed(mode)?;
 
         let pkt = AaFrame::set_link_mode(mode.wire_byte());
+        let max_attempts: u8 = if mode == LinkMode::Off { 2 } else { 2 };
         let mut frames: Vec<AaFrame> = Vec::new();
         let mut confirmed = false;
-        let mut any_write_succeeded = false;
 
-        for attempt in 1..=3u8 {
-            info!(attempt, ?mode, pid = ?self.pid, "Enviando SetLinkMode (0x6A)");
-            match self
+        for attempt in 1..=max_attempts {
+            info!(attempt, ?mode, pid = ?self.pid, "Enviando SetLinkMode (0x6A) via WriteWithoutResponse");
+            let batch = self
                 .conn
-                .exchange_reliable(&pkt, Duration::from_millis(1800), Duration::from_millis(420))
-                .await
-            {
-                Ok(batch) => {
-                    any_write_succeeded = true;
-                    for f in &batch {
-                        if f.cmd == CMD_RET_UNSUPPORTED {
-                            return Err(ControlError::RejectedBySpeaker);
-                        }
-                        if matches!(f.cmd, CMD_RET_LINK_MODE | CMD_DEV_ACK | CMD_ROLE_INFO) {
-                            info!(
-                                attempt,
-                                cmd = format!("0x{:02X}", f.cmd),
-                                payload = ?f.payload,
-                                "Resposta SetLinkMode confirmada"
-                            );
-                            confirmed = true;
-                        }
-                    }
-                    frames.extend(batch);
-                    if confirmed {
-                        break;
-                    }
-                    // Se o pacote nao retornou 0x6B/0x00, verifica via RoleCheck se o firmware ja trocou de estado
-                    if let Ok(role) = self.read_role().await {
-                        let role_matches = match mode {
-                            LinkMode::Off => role == DeviceRole::Normal,
-                            LinkMode::PartyBoost | LinkMode::Auracast => {
-                                matches!(role, DeviceRole::Master | DeviceRole::Slave)
-                            }
-                        };
-                        if role_matches {
-                            info!(attempt, ?role, "SetLinkMode confirmado via RoleCheck");
-                            frames.push(AaFrame {
-                                cmd: CMD_ROLE_INFO,
-                                payload: vec![match role {
-                                    DeviceRole::Normal => 0,
-                                    DeviceRole::Master => 1,
-                                    DeviceRole::Slave => 2,
-                                    DeviceRole::Unknown => 3,
-                                }],
-                                raw: Vec::new(),
-                                complete: true,
-                            });
-                            confirmed = true;
-                            break;
-                        }
-                    }
-                    if attempt < 3 {
-                        warn!(attempt, ?mode, "Caixa nao confirmou SetLinkMode — reenviando comando");
-                        tokio::time::sleep(Duration::from_millis(350)).await;
-                    }
+                .exchange(&pkt, Duration::from_millis(2000), Duration::from_millis(450))
+                .await?;
+
+            for f in &batch {
+                if f.cmd == CMD_RET_UNSUPPORTED {
+                    return Err(ControlError::RejectedBySpeaker);
                 }
-                Err(e) => {
-                    if any_write_succeeded && mode != LinkMode::Off {
-                        // A caixa ja recebeu o primeiro comando e fechou o BLE ao entrar no grupo
-                        warn!(
-                            attempt,
-                            error = %e,
-                            "BLE fechou apos envio do comando de grupo (comportamento esperado ao entrar em PartyBoost/Auracast)"
-                        );
-                        confirmed = true;
-                        break;
-                    }
-                    if attempt == 3 {
-                        return Err(ControlError::Gatt(e));
-                    }
-                    tokio::time::sleep(Duration::from_millis(350)).await;
+                if matches!(f.cmd, CMD_RET_LINK_MODE | CMD_DEV_ACK | CMD_ROLE_INFO) {
+                    info!(
+                        attempt,
+                        cmd = format!("0x{:02X}", f.cmd),
+                        payload = ?f.payload,
+                        "Resposta SetLinkMode confirmada"
+                    );
+                    confirmed = true;
                 }
             }
-        }
+            frames.extend(batch);
 
-        if !confirmed && !any_write_succeeded {
-            return Err(ControlError::NoResponse("SetLinkMode"));
+            if confirmed || !frames.is_empty() {
+                break;
+            }
+            if attempt < max_attempts {
+                warn!(attempt, ?mode, "Sem resposta ao SetLinkMode — reenviando 1x apos 300ms");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
         }
 
         // Assim como PartyBoostViewModel.java:676, dispara RoleCheck apos ligar enlace
         if mode != LinkMode::Off {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
             match self
                 .conn
                 .exchange(
@@ -373,10 +346,7 @@ impl JblSpeakerSession {
     /// (ex.: Boombox 3 + Xtreme 4) estao ambas em PartyBoost mas nao se enxergaram.
     pub async fn resync_link_mode(&mut self, mode: LinkMode) -> Result<Vec<AaFrame>, ControlError> {
         info!(?mode, pid = ?self.pid, "Resincronizando grupo (OFF -> pausa 900ms -> ON)");
-        let mut all_frames = Vec::new();
-        if let Ok(off_frames) = self.set_link_mode(LinkMode::Off).await {
-            all_frames.extend(off_frames);
-        }
+        let mut all_frames = self.set_link_mode(LinkMode::Off).await?;
         tokio::time::sleep(Duration::from_millis(900)).await;
         let on_frames = self.set_link_mode(mode).await?;
         all_frames.extend(on_frames);
