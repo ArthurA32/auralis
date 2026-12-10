@@ -107,11 +107,13 @@ if ($CloudOnly) {
 
 # 3) Gera exclusivamente o instalador oficial dist/Auralis_Setup_x64.exe
 New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+Copy-Item "target\release\auralis.exe" "dist\Auralis.exe" -Force
 
 $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
 if (-not (Test-Path $makensis)) { throw "NSIS não encontrado em $makensis" }
 & $makensis "/DAPP_VERSION=$Version" "/DOUTPUT_FILE=..\dist\Auralis_Setup_x64.exe" "installer\auralis.nsi"
 if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar instalador NSIS!" }
+Remove-Item "dist\Auralis.exe" -Force -ErrorAction SilentlyContinue
 
 # 4) Publica GitHub Release contendo apenas o instalador canônico Auralis_Setup_x64.exe
 $clLines = ($vData.x64.changelog | ForEach-Object { "- $_" }) -join "`n"

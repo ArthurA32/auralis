@@ -1,14 +1,16 @@
 {
   "x64": {
-    "version": "1.1.3",
-    "build": 5,
+    "version": "1.1.4",
+    "build": 6,
     "target": "Windows x64 Nativo",
-    "releaseDate": "2026-12-05",
+    "releaseDate": "2026-12-10",
     "changelog": [
-      "Nova notificação popup flutuante própria do Auralis no canto inferior direito (estilo Windows, sem depender da Central de Ações)",
-      "Exibe nome do dispositivo (caixas JBL, fones ou periféricos Bluetooth), porcentagem exata, alerta sonoro discreto e barra regressiva de 7,5s (pausa ao passar o mouse)",
-      "Funciona mesmo com o Auralis minimizado na bandeja e destrói o WebView2 ao fechar para manter o consumo em ~6 MB de RAM",
-      "Botão Testar notificação (Configurações e menu da Bandeja) agora abre imediatamente o popup com o nome real do dispositivo detectado"
+      "Periféricos Bluetooth auxiliares (ex.: Buds Core) agora filtrados por conexão real (DEVPKEY_Device_IsConnected) — fim de alertas falsos de dispositivos desconectados com bateria em cache no Windows",
+      "Comandos de PartyBoost/Auracast (especialmente na Xtreme 4) reforçados com acomodação pós-CCCD (160 ms), WriteWithResponse prioritário, 3 tentativas automáticas com verificação de ACK/Role e recuperação de sessão BLE zumbi",
+      "Auto-resync de PartyBoost quando duas caixas ficam isoladas como Master + botão de 1 clique 'Reiniciar PartyBoost' (OFF → 900 ms → ON) para sincronizar Boombox 3 + Xtreme 4",
+      "Multi-Caixas estabilizado com memória de grupo persistente (caixas não somem mais do radar quando o BLE silencia em grupo) e ordenação determinística sem oscilação de RSSI",
+      "Aba Minhas Caixas agora abre qualquer caixa mesmo quando bloqueada em grupo, exibindo a equalização atual memorizada (modo visualização) + controles diretos de PartyBoost/Auracast",
+      "Monitoramento automático ultraleve da bateria direta da caixa via BLE GATT (60s na sessão ativa, 3 min nas demais caixas conectáveis sem pesar RAM nem travar áudio)"
     ]
   }
 }

@@ -18,7 +18,9 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue,
     GattCommunicationStatus, GattDeviceService, GattValueChangedEventArgs, GattWriteOption,
 };
-use windows::Devices::Bluetooth::{BluetoothAddressType, BluetoothCacheMode, BluetoothLEDevice};
+use windows::Devices::Bluetooth::{
+    BluetoothAddressType, BluetoothCacheMode, BluetoothConnectionStatus, BluetoothLEDevice,
+};
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Storage::Streams::{DataReader, DataWriter};
 
@@ -191,6 +193,10 @@ impl JblGattConnection {
             return Err(GattError::CccdFailed(cccd));
         }
 
+        // Pequena acomodacao pos-CCCD: o firmware Vimicro da Xtreme 4 descarta comandos TX
+        // enviados nos primeiros ~100ms apos habilitar notificacoes na characteristic RX.
+        std::thread::sleep(Duration::from_millis(160));
+
         debug!(ble_address = format!("{:012X}", ble_address), "GATT conectado e CCCD Notify ativo");
 
         Ok(Self {
@@ -210,9 +216,25 @@ impl JblGattConnection {
         self.ble_address
     }
 
-    /// Escreve um pacote raw na caracteristica TX (`...0002`) usando WriteWithoutResponse
-    /// (com fallback automatico para WriteWithResponse caso o firmware exija).
-    pub async fn write_raw(&self, payload: &[u8]) -> Result<(), GattError> {
+    /// Verifica se o link BLE GATT WinRT ainda esta realmente conectado (evita sessoes zumbis).
+    pub fn is_connected(&self) -> bool {
+        if self.closed {
+            return false;
+        }
+        self.device
+            .as_ref()
+            .and_then(|d| d.ConnectionStatus().ok())
+            .map(|s| s == BluetoothConnectionStatus::Connected)
+            .unwrap_or(false)
+    }
+
+    /// Escreve um pacote raw na caracteristica TX (`...0002`) com opcao prioritaria
+    /// (`prefer_with_response = true` exige ACK ATT da caixa antes de cair para WithoutResponse).
+    async fn write_raw_with_pref(
+        &self,
+        payload: &[u8],
+        prefer_with_response: bool,
+    ) -> Result<(), GattError> {
         let tx_c = self
             .tx_char
             .clone()
@@ -220,22 +242,34 @@ impl JblGattConnection {
         let data = payload.to_vec();
 
         tokio::task::spawn_blocking(move || -> Result<(), GattError> {
+            let (first_opt, second_opt) = if prefer_with_response {
+                (
+                    GattWriteOption::WriteWithResponse,
+                    GattWriteOption::WriteWithoutResponse,
+                )
+            } else {
+                (
+                    GattWriteOption::WriteWithoutResponse,
+                    GattWriteOption::WriteWithResponse,
+                )
+            };
+
             let writer = DataWriter::new()?;
             writer.WriteBytes(&data)?;
             let buf = writer.DetachBuffer()?;
-            let res = tx_c
-                .WriteValueWithResultAndOptionAsync(&buf, GattWriteOption::WriteWithoutResponse)?
-                .get()?;
-            let status = res.Status()?;
-            if status == GattCommunicationStatus::Success {
-                return Ok(());
+            if let Ok(op) = tx_c.WriteValueWithResultAndOptionAsync(&buf, first_opt) {
+                if let Ok(res) = op.get() {
+                    if res.Status().ok() == Some(GattCommunicationStatus::Success) {
+                        return Ok(());
+                    }
+                }
             }
-            // Fallback WriteWithResponse
+
             let writer2 = DataWriter::new()?;
             writer2.WriteBytes(&data)?;
             let buf2 = writer2.DetachBuffer()?;
             let res2 = tx_c
-                .WriteValueWithResultAndOptionAsync(&buf2, GattWriteOption::WriteWithResponse)?
+                .WriteValueWithResultAndOptionAsync(&buf2, second_opt)?
                 .get()?;
             let status2 = res2.Status()?;
             if status2 == GattCommunicationStatus::Success {
@@ -246,6 +280,17 @@ impl JblGattConnection {
         })
         .await
         .map_err(|e| GattError::Join(e.to_string()))?
+    }
+
+    /// Escreve um pacote raw na caracteristica TX (`...0002`) usando WriteWithoutResponse
+    /// (com fallback automatico para WriteWithResponse caso o firmware exija).
+    pub async fn write_raw(&self, payload: &[u8]) -> Result<(), GattError> {
+        self.write_raw_with_pref(payload, false).await
+    }
+
+    /// Escreve um pacote critico priorizando WriteWithResponse (ACK ATT de entrega) com fallback.
+    pub async fn write_raw_reliable(&self, payload: &[u8]) -> Result<(), GattError> {
+        self.write_raw_with_pref(payload, true).await
     }
 
     /// Descarta notificacoes antigas na fila antes de enviar um novo comando.
@@ -262,8 +307,32 @@ impl JblGattConnection {
         max_wait: Duration,
         idle_gap: Duration,
     ) -> Result<Vec<AaFrame>, GattError> {
+        self.exchange_inner(tx_packet, max_wait, idle_gap, false).await
+    }
+
+    /// Versao confiavel de `exchange` priorizando WriteWithResponse (ideal para `SetLinkMode` 0x6A).
+    pub async fn exchange_reliable(
+        &mut self,
+        tx_packet: &[u8],
+        max_wait: Duration,
+        idle_gap: Duration,
+    ) -> Result<Vec<AaFrame>, GattError> {
+        self.exchange_inner(tx_packet, max_wait, idle_gap, true).await
+    }
+
+    async fn exchange_inner(
+        &mut self,
+        tx_packet: &[u8],
+        max_wait: Duration,
+        idle_gap: Duration,
+        reliable_write: bool,
+    ) -> Result<Vec<AaFrame>, GattError> {
         self.drain_rx();
-        self.write_raw(tx_packet).await?;
+        if reliable_write {
+            self.write_raw_reliable(tx_packet).await?;
+        } else {
+            self.write_raw(tx_packet).await?;
+        }
 
         let mut frames = Vec::new();
         let hard_deadline = Instant::now() + max_wait;

@@ -764,6 +764,13 @@ button:disabled {
   min-width: 176px;
   backdrop-filter: blur(12px);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+
+.radar-node:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
 }
 
 .radar-node.in-group {
@@ -1538,6 +1545,36 @@ input:checked + .slider:before {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.nearby-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.conflict-hint {
+  flex-basis: 100%;
+  text-align: center;
+  font-size: 12.5px;
+  color: #EBD1A7;
+  background: rgba(212, 175, 122, 0.12);
+  border: 1px solid rgba(212, 175, 122, 0.36);
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin-top: 2px;
+}
+
+.eq-card.readonly-eq .eq-vslider {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.eq-card.readonly-eq .preset-pill:disabled {
+  cursor: default;
+  opacity: 0.78;
 }
 
 @media (max-width: 980px) {

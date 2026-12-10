@@ -43,8 +43,10 @@ jobs:
           $tag = "${{ inputs.tag || github.ref_name }}"
           $ver = $tag.TrimStart('v', 'V')
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/release/auralis.exe" "dist/Auralis.exe" -Force
           & "C:\Program Files (x86)\NSIS\makensis.exe" "/DAPP_VERSION=$ver" "/DOUTPUT_FILE=..\dist\Auralis_Setup_x64.exe" "installer\auralis.nsi"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item "dist/Auralis.exe" -Force -ErrorAction SilentlyContinue
           Get-Item dist\Auralis_Setup_x64.exe | Select-Object Name, Length
 
       - name: Publish GitHub Release

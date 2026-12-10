@@ -1,6 +1,7 @@
 //! Leitor ultraleve em Rust puro (Win32 CfgMgr32) da bateria de TODOS os periféricos
-//! Bluetooth conectados no Windows (fones de ouvido, caixas HFP, headsets, mouses/teclados BLE)
-//! via propriedade nativa `DEVPKEY_Bluetooth_Battery` (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`).
+//! Bluetooth **realmente conectados** no Windows (fones de ouvido, caixas HFP, headsets, mouses/teclados BLE)
+//! via propriedades nativas `DEVPKEY_Bluetooth_Battery` (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`)
+//! e `DEVPKEY_Device_IsConnected` (`{83DA6326-97A6-4088-9453-A1923F573B29} 15`).
 //! Zero PowerShell, < 2 ms de CPU, consumo de memória desprezível.
 
 use serde::{Deserialize, Serialize};
@@ -13,13 +14,20 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPROPKEY, DEVPROPTYPE,
-    DEVPROP_TYPE_BYTE, DEVPROP_TYPE_STRING,
+    DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_BYTE, DEVPROP_TYPE_STRING,
 };
 
 /// Propriedade oficial do Windows para nível de bateria Bluetooth (HFP Hands-Free + BLE BAS).
 const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0x104EA319_6EE2_4701_BD47_8DDBF425BBE5),
     pid: 2,
+};
+
+/// Propriedade oficial do Windows (`DEVPKEY_Device_IsConnected`) que distingue dispositivos
+/// Bluetooth realmente conectados agora vs. valores de bateria antigos em cache no registro.
+const DEVPKEY_DEVICE_IS_CONNECTED: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0x83DA6326_97A6_4088_9453_A1923F573B29),
+    pid: 15,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,26 +59,41 @@ fn clean_device_name(raw: &str) -> String {
     }
 }
 
-/// Extrai MAC de 12 hex do InstanceId PnP (ex: `...&5C5E0A31E3DC_C00000000` -> `5C:5E:0A:31:E3:DC`).
+/// Extrai MAC de 12 hex do InstanceId PnP (ex: `...&5C5E0A31E3DC_C00000000` ou `BTHENUM\DEV_20185B7BC9F9\...`).
 fn extract_mac_from_instance_id(instance_id: &str) -> Option<String> {
-    let tail = instance_id.rsplit('\\').next()?;
-    for seg in tail.split(['&', '_']) {
-        if seg.len() == 12 && seg.chars().all(|c| c.is_ascii_hexdigit()) {
-            let up = seg.to_ascii_uppercase();
-            if up != "000000000000" {
-                return Some(format!(
-                    "{}:{}:{}:{}:{}:{}",
-                    &up[0..2],
-                    &up[2..4],
-                    &up[4..6],
-                    &up[6..8],
-                    &up[8..10],
-                    &up[10..12]
-                ));
+    // Tenta primeiro no ultimo segmento (padrao HFP AG e BLE) e tambem no segmento do meio (`DEV_<MAC>`)
+    for part in instance_id.rsplit('\\') {
+        for seg in part.split(['&', '_']) {
+            if seg.len() == 12 && seg.chars().all(|c| c.is_ascii_hexdigit()) {
+                let up = seg.to_ascii_uppercase();
+                if up != "000000000000" {
+                    return Some(format!(
+                        "{}:{}:{}:{}:{}:{}",
+                        &up[0..2],
+                        &up[2..4],
+                        &up[4..6],
+                        &up[6..8],
+                        &up[8..10],
+                        &up[10..12]
+                    ));
+                }
             }
         }
     }
     None
+}
+
+/// Regra estrita anti-cache: só considera conectado quando há evidência positiva de conexão ativa.
+/// Se o próprio nó de bateria reporta `IsConnected = false`, sempre descarta (mesmo com bateria em cache).
+fn is_peripheral_actively_connected(
+    node_connected: Option<bool>,
+    parent_mac_connected: Option<bool>,
+) -> bool {
+    match node_connected {
+        Some(false) => false,
+        Some(true) => parent_mac_connected != Some(false),
+        None => parent_mac_connected == Some(true),
+    }
 }
 
 unsafe fn read_devnode_string_prop(devinst: u32, key: &DEVPROPKEY) -> Option<String> {
@@ -120,7 +143,35 @@ unsafe fn read_devnode_battery_byte(devinst: u32) -> Option<u8> {
     }
 }
 
-/// Lista todos os periféricos Bluetooth atualmente ativos no Windows que reportam bateria real.
+unsafe fn read_devnode_bool_prop(devinst: u32, key: &DEVPROPKEY) -> Option<bool> {
+    let mut prop_type = DEVPROPTYPE(0);
+    let mut val: u8 = 0;
+    let mut buf_size: u32 = 1;
+    let cr = CM_Get_DevNode_PropertyW(
+        devinst,
+        key,
+        &mut prop_type,
+        Some(&mut val as *mut u8),
+        &mut buf_size,
+        0,
+    );
+    if cr == CR_SUCCESS && prop_type == DEVPROP_TYPE_BOOLEAN {
+        Some(val != 0)
+    } else {
+        None
+    }
+}
+
+struct RawBtNode {
+    id: String,
+    upper: String,
+    devinst: u32,
+    mac: Option<String>,
+    is_connected: Option<bool>,
+}
+
+/// Lista todos os periféricos Bluetooth **atualmente conectados** no Windows que reportam bateria real.
+/// Ignora dispositivos desconectados cujo valor de bateria antigo permanece em cache no Windows.
 pub fn list_windows_bt_batteries() -> Vec<BtPeripheralBattery> {
     let mut out_map: HashMap<String, BtPeripheralBattery> = HashMap::new();
 
@@ -143,7 +194,10 @@ pub fn list_windows_bt_batteries() -> Vec<BtPeripheralBattery> {
             return Vec::new();
         }
 
-        // Multi-SZ UTF-16: strings terminadas por 0, lista encerrada por 0 duplo
+        let mut nodes: Vec<RawBtNode> = Vec::new();
+        let mut root_mac_connected: HashMap<String, bool> = HashMap::new();
+
+        // Passada 1: coleta todos os nós Bluetooth ativos e mapeia estado conectado dos nós raiz (`DEV_<MAC>`)
         let mut start = 0usize;
         while start < wide_buf.len() {
             let end = match wide_buf[start..].iter().position(|&w| w == 0) {
@@ -181,29 +235,62 @@ pub fn list_windows_bt_batteries() -> Vec<BtPeripheralBattery> {
                 continue;
             }
 
-            let Some(percent) = read_devnode_battery_byte(devinst) else {
+            let mac = extract_mac_from_instance_id(&id);
+            let is_connected = read_devnode_bool_prop(devinst, &DEVPKEY_DEVICE_IS_CONNECTED);
+
+            // Nós raiz (`BTHENUM\DEV_<MAC>` ou `BTHLE\DEV_<MAC>`) representam o link físico real
+            if upper.starts_with("BTHENUM\\DEV_") || upper.starts_with("BTHLE\\DEV_") {
+                if let (Some(ref m), Some(conn)) = (&mac, is_connected) {
+                    root_mac_connected
+                        .entry(m.clone())
+                        .and_modify(|prev| *prev = *prev || conn)
+                        .or_insert(conn);
+                }
+            }
+
+            nodes.push(RawBtNode {
+                id,
+                upper,
+                devinst,
+                mac,
+                is_connected,
+            });
+        }
+
+        // Passada 2: lê bateria somente de nós comprovadamente conectados agora
+        for n in nodes {
+            let Some(percent) = read_devnode_battery_byte(n.devinst) else {
                 continue;
             };
 
-            let raw_name = read_devnode_string_prop(devinst, &DEVPKEY_Device_FriendlyName)
-                .or_else(|| read_devnode_string_prop(devinst, &DEVPKEY_Device_DeviceDesc))
+            let parent_conn = n
+                .mac
+                .as_ref()
+                .and_then(|m| root_mac_connected.get(m).copied());
+
+            if !is_peripheral_actively_connected(n.is_connected, parent_conn) {
+                continue;
+            }
+
+            let raw_name = read_devnode_string_prop(n.devinst, &DEVPKEY_Device_FriendlyName)
+                .or_else(|| read_devnode_string_prop(n.devinst, &DEVPKEY_Device_DeviceDesc))
                 .unwrap_or_else(|| "Dispositivo Bluetooth".to_string());
             let name = clean_device_name(&raw_name);
-            let mac = extract_mac_from_instance_id(&id);
-            let transport = if upper.starts_with("BTHLE") {
+            let transport = if n.upper.starts_with("BTHLE") {
                 "Bluetooth LE".to_string()
             } else {
                 "Bluetooth".to_string()
             };
 
-            let dedup_key = mac
+            let dedup_key = n
+                .mac
                 .clone()
                 .unwrap_or_else(|| name.to_ascii_lowercase());
 
             out_map.entry(dedup_key).or_insert(BtPeripheralBattery {
-                id,
+                id: n.id,
                 name,
-                mac,
+                mac: n.mac,
                 percent,
                 transport,
             });
@@ -231,5 +318,25 @@ mod tests {
             ).as_deref(),
             Some("5C:5E:0A:31:E3:DC")
         );
+        assert_eq!(
+            extract_mac_from_instance_id(
+                r"BTHENUM\DEV_20185B7BC9F9\9&3513A005&0&BLUETOOTHDEVICE_20185B7BC9F9"
+            ).as_deref(),
+            Some("20:18:5B:7B:C9:F9")
+        );
+    }
+
+    #[test]
+    fn rejects_disconnected_cached_battery_peripherals() {
+        // Caso real do Buds Core desconectado com 20% em cache no Windows
+        assert!(!is_peripheral_actively_connected(Some(false), Some(true)));
+        assert!(!is_peripheral_actively_connected(Some(false), None));
+        assert!(!is_peripheral_actively_connected(None, Some(false)));
+        assert!(!is_peripheral_actively_connected(None, None));
+        assert!(!is_peripheral_actively_connected(Some(true), Some(false)));
+        // Casos realmente conectados
+        assert!(is_peripheral_actively_connected(Some(true), Some(true)));
+        assert!(is_peripheral_actively_connected(Some(true), None));
+        assert!(is_peripheral_actively_connected(None, Some(true)));
     }
 }

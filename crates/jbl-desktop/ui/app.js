@@ -29,8 +29,8 @@ const state = {
   eqDraft5: [0, 0, 0, 0, 0],
   eqDraft7: [0, 0, 0, 0, 0, 0, 0],
   eqActiveCategory: null,
-  appVersion: "1.1.3",
-  appBuild: 5,
+  appVersion: "1.1.4",
+  appBuild: 6,
   updateInfo: null,
   updateDownloading: false,
   updateReady: false,
@@ -154,8 +154,8 @@ function renderOtherPeripherals() {
   sec.classList.remove("hidden");
   const lim = state.settings.battery_alert_threshold ?? 20;
   hint.textContent = state.settings.battery_alert_enabled
-    ? `Monitor de bateria ativo • alerta nativo em ≤ ${lim}%`
-    : "Monitoramento visível • alertas pausados";
+    ? `Somente dispositivos conectados agora • alerta em ≤ ${lim}%`
+    : "Somente dispositivos conectados agora • alertas pausados";
 
   grid.innerHTML = list.map((p) => {
     const cls = batteryColorClass(p.percent, false);
@@ -233,9 +233,9 @@ function renderActiveDock() {
       ${preferredProto === "partyboost" ? SVG.partyboost : SVG.auracast}
       <span>Multi-Caixas</span>
     </button>
-    <button class="btn-primary btn-sm" id="dockControlBtn" ${canConnect ? "" : "disabled"}>
+    <button class="btn-primary btn-sm" id="dockControlBtn">
       ${SVG.sliders}
-      <span>${focusSpeaker.is_gatt_session_open ? "Abrir EQ" : "Conectar Controle"}</span>
+      <span>${focusSpeaker.is_gatt_session_open ? "Abrir EQ" : (canConnect ? "Conectar Controle" : "Ver EQ & Grupo")}</span>
     </button>
     ${focusSpeaker.is_gatt_session_open ? `<button class="btn-ghost btn-sm" id="dockDisconnectBtn">Encerrar BLE</button>` : ""}
   `;
@@ -306,14 +306,14 @@ function renderProducts() {
     } else if (canConnect) {
       btnContent = `${SVG.bluetooth}<span>Conectar Controle</span>`;
     } else if (sp.online && inGroup) {
-      btnContent = `${SVG.lock}<span>Bloqueada em Grupo</span>`;
-      btnTooltip = "O firmware da caixa bloqueia o canal de configuração BLE enquanto está em PartyBoost ou Auracast.";
+      btnContent = `${SVG.sliders}<span>Abrir • Ver EQ &amp; Grupo</span>`;
+      btnTooltip = "Abre o painel para visualizar a equalização atual e controlar PartyBoost / Auracast.";
     } else if (sp.online) {
-      btnContent = `${SVG.lock}<span>BLE Ocupado</span>`;
-      btnTooltip = "A caixa não está aceitando conexões BLE GATT no momento.";
+      btnContent = `${SVG.sliders}<span>Abrir • Ver EQ</span>`;
+      btnTooltip = "Tenta abrir controle BLE ou exibe a última equalização memorizada.";
     } else {
-      btnContent = `<span>Offline</span>`;
-      btnTooltip = "Ligue a caixa para conectar via Bluetooth LE.";
+      btnContent = `${SVG.sliders}<span>Ver EQ salvo (Offline)</span>`;
+      btnTooltip = "Abre o último status e equalização memorizados desta caixa.";
     }
 
     const bat = getBatteryInfo(sp);
@@ -366,7 +366,6 @@ function renderProducts() {
             class="${canConnect ? "btn-primary" : "btn-secondary"}"
             data-connect="${sp.ble_mac}"
             title="${escapeHtml(btnTooltip)}"
-            ${canConnect ? "" : "disabled"}
           >${btnContent}</button>
         </div>
       </div>
@@ -420,18 +419,21 @@ function renderPartyTogether() {
     s.online && (isPB ? s.supports_partyboost : s.supports_auracast)
   );
 
-  const mainSpeaker =
-    compatible.find((s) => s.is_a2dp_connected) ||
-    compatible.find((s) => s.is_gatt_session_open) ||
-    compatible[0] ||
-    null;
-
   const inGroup = compatible.filter((s) => {
     if (s.role === "Master" || s.role === "Slave") {
-      return isPB ? !s.auracast_active : s.auracast_active || s.role !== "Normal";
+      return isPB ? !s.auracast_active : s.auracast_active || !s.supports_partyboost;
     }
-    return false;
+    return !isPB && s.auracast_active;
   });
+
+  // Escolha determinística da caixa principal (não oscila com variação de RSSI)
+  const mainSpeaker =
+    inGroup.find((s) => s.role === "Master" && s.is_a2dp_connected) ||
+    inGroup.find((s) => s.role === "Master") ||
+    compatible.find((s) => s.is_gatt_session_open) ||
+    compatible.find((s) => s.is_a2dp_connected) ||
+    compatible[0] ||
+    null;
 
   const radarStage = document.getElementById("radarStage");
   const radarContent = document.getElementById("radarContent");
@@ -449,12 +451,16 @@ function renderPartyTogether() {
     return;
   }
 
+  // Mostra a principal + TODAS as caixas vinculadas no grupo (sem sumir nenhuma do radar!)
   const radarSpeakers = [mainSpeaker, ...inGroup.filter((s) => s.ble_mac !== mainSpeaker.ble_mac)];
+  const mastersInPb = isPB ? inGroup.filter((s) => s.role === "Master") : [];
+  const hasMasterConflict = isPB && mastersInPb.length >= 2;
+
   radarContent.innerHTML = radarSpeakers.map((sp) => {
-    const activeInThis = sp.role === "Master" || sp.role === "Slave";
+    const activeInThis = inGroup.some((g) => g.ble_mac === sp.ble_mac);
     const bat = getBatteryInfo(sp);
     return `
-      <div class="radar-node ${activeInThis ? "in-group" : ""}">
+      <div class="radar-node ${activeInThis ? "in-group" : ""}" data-open-radar="${sp.ble_mac}" title="Clique para abrir EQ e controles desta caixa">
         <img src="${sp.image_path}" alt="${escapeHtml(sp.model_name)}" />
         <div class="radar-node-name">${escapeHtml(sp.display_name)}</div>
         <div class="badge-row">
@@ -467,23 +473,35 @@ function renderPartyTogether() {
     `;
   }).join("");
 
-  const mainInGroup = mainSpeaker.role === "Master" || mainSpeaker.role === "Slave";
-  const canToggleMain = mainSpeaker.is_ble_connectable || mainSpeaker.is_gatt_session_open;
+  radarContent.querySelectorAll("[data-open-radar]").forEach((node) => {
+    node.addEventListener("click", () => openSpeakerControl(node.dataset.openRadar));
+  });
+
+  const mainInGroup = inGroup.some((g) => g.ble_mac === mainSpeaker.ble_mac);
+  const canControlMain = mainSpeaker.is_ble_connectable || mainSpeaker.is_gatt_session_open;
+  const resyncTarget =
+    (isPB ? compatible.find((s) => s.slug === "boombox3" && (s.is_gatt_session_open || s.is_ble_connectable)) : null) ||
+    (canControlMain ? mainSpeaker : compatible.find((s) => s.is_gatt_session_open || s.is_ble_connectable)) ||
+    mainSpeaker;
 
   radarActions.innerHTML = `
     ${
       !mainInGroup
-        ? `<button class="btn-primary" id="partyStartMainBtn" ${canToggleMain ? "" : "disabled"}>
+        ? `<button class="btn-primary" id="partyStartMainBtn">
              ${isPB ? SVG.partyboost : SVG.auracast}
              <span>Ativar ${protoTitle} em ${escapeHtml(mainSpeaker.display_name)}</span>
            </button>`
-        : `<button class="btn-danger" id="partyStopMainBtn" ${mainSpeaker.is_gatt_session_open ? "" : "disabled"} title="${
-            mainSpeaker.is_gatt_session_open
-              ? "Envia AA 6A 01 00 pela sessão BLE aberta"
-              : "Sem sessão BLE aberta na caixa (desligue pelo botão físico ou reconecte fora de grupo)"
-          }">
+        : `<button class="btn-danger" id="partyStopMainBtn" title="Envia comando AA 6A 01 00 para desligar ${protoTitle}">
              <span>Desligar ${protoTitle} em ${escapeHtml(mainSpeaker.display_name)}</span>
+           </button>
+           <button class="btn-secondary" id="partyResyncBtn" title="Desliga e religa automaticamente o ${protoTitle} (OFF → 900ms → ON) para forçar sincronia entre as caixas">
+             <span>Reiniciar ${protoTitle} (${escapeHtml(resyncTarget.display_name)})</span>
            </button>`
+    }
+    ${
+      hasMasterConflict
+        ? `<div class="conflict-hint">⚠️ Ambas as caixas estão em modo Master sem sincronizar. Clique em <strong>Reiniciar ${protoTitle}</strong> acima para conectá-las.</div>`
+        : ""
     }
   `;
 
@@ -492,6 +510,9 @@ function renderPartyTogether() {
   );
   document.getElementById("partyStopMainBtn")?.addEventListener("click", () =>
     triggerLinkMode(mainSpeaker.ble_mac, "off", false, `${protoTitle} desligado em ${mainSpeaker.display_name}`)
+  );
+  document.getElementById("partyResyncBtn")?.addEventListener("click", () =>
+    triggerResyncLink(resyncTarget.ble_mac, state.partyProto, resyncTarget.display_name)
   );
 
   const nearby = compatible.filter((s) => s.ble_mac !== mainSpeaker.ble_mac);
@@ -506,31 +527,52 @@ function renderPartyTogether() {
     `;
   } else {
     nearbyList.innerHTML = nearby.map((sp) => {
-      const alreadyLinked = sp.role === "Master" || sp.role === "Slave";
-      const canAdd = sp.is_ble_connectable && !alreadyLinked;
+      const alreadyLinked = inGroup.some((g) => g.ble_mac === sp.ble_mac);
+      const canControlNear = sp.is_ble_connectable || sp.is_gatt_session_open;
       const bat = getBatteryInfo(sp);
       return `
         <div class="nearby-item">
           <img src="${sp.image_path}" alt="${escapeHtml(sp.model_name)}" />
           <div class="nearby-info">
             <div class="nearby-name">${escapeHtml(sp.display_name)}</div>
-            <div class="nearby-sub">${escapeHtml(sp.model_name)} • ${bat.label} • ${sp.rssi_dbm} dBm</div>
+            <div class="nearby-sub">${escapeHtml(sp.model_name)} • ${bat.label}${sp.rssi_dbm > -99 ? ` • ${sp.rssi_dbm} dBm` : ""}</div>
           </div>
-          ${
-            alreadyLinked
-              ? `<span class="badge ${isPB ? "gold" : "blue"}">Conectada (${sp.role})</span>`
-              : `<button class="btn-primary btn-sm" data-add-nearby="${sp.ble_mac}" ${canAdd ? "" : "disabled"}>
-                   + Conectar
-                 </button>`
-          }
+          <div class="nearby-actions">
+            ${
+              alreadyLinked
+                ? `<span class="badge ${isPB ? "gold" : "blue"}">Conectada (${sp.role})</span>
+                   ${
+                     canControlNear
+                       ? `<button class="btn-ghost btn-sm" data-resync-nearby="${sp.ble_mac}" data-resync-name="${escapeHtml(sp.display_name)}" title="Desliga e religa ${protoTitle} nesta caixa">Reiniciar</button>
+                          <button class="btn-ghost btn-sm" data-stop-nearby="${sp.ble_mac}" title="Desligar ${protoTitle} nesta caixa">Desligar</button>`
+                       : `<button class="btn-ghost btn-sm" data-open-nearby="${sp.ble_mac}" title="Ver EQ e controles">Ver EQ</button>`
+                   }`
+                : `<button class="btn-primary btn-sm" data-add-nearby="${sp.ble_mac}">
+                     + Conectar
+                   </button>`
+            }
+          </div>
         </div>
       `;
     }).join("");
 
     nearbyList.querySelectorAll("[data-add-nearby]").forEach((btn) => {
       btn.addEventListener("click", () =>
-        triggerLinkMode(btn.dataset.addNearby, state.partyProto, true, `Comando ${protoTitle} enviado para caixa próxima`)
+        triggerLinkMode(btn.dataset.addNearby, state.partyProto, true, `Comando ${protoTitle} enviado e confirmado!`)
       );
+    });
+    nearbyList.querySelectorAll("[data-resync-nearby]").forEach((btn) => {
+      btn.addEventListener("click", () =>
+        triggerResyncLink(btn.dataset.resyncNearby, state.partyProto, btn.dataset.resyncName)
+      );
+    });
+    nearbyList.querySelectorAll("[data-stop-nearby]").forEach((btn) => {
+      btn.addEventListener("click", () =>
+        triggerLinkMode(btn.dataset.stopNearby, "off", true, `${protoTitle} desligado na caixa próxima`)
+      );
+    });
+    nearbyList.querySelectorAll("[data-open-nearby]").forEach((btn) => {
+      btn.addEventListener("click", () => openSpeakerControl(btn.dataset.openNearby));
     });
   }
 }
@@ -538,17 +580,23 @@ function renderPartyTogether() {
 async function openSpeakerControl(bleMac) {
   if (state.busy) return;
   state.busy = true;
-  showToast(`Conectando BLE em ${bleMac}...`);
+  showToast(`Abrindo painel da caixa...`);
   try {
-    const detail = await invoke("connect_speaker", { bleMac });
+    const detail = await invoke("open_speaker_panel", { bleMac });
     state.detail = detail;
     syncDetailDrafts(detail);
     renderDetail();
     setTab("detail");
-    showToast(`Conectado: ${detail.info.name || detail.model_name}`);
+    if (detail.gatt_session_open) {
+      showToast(`Conectado: ${detail.info.name || detail.model_name}`);
+    } else if (detail.group_locked) {
+      showToast(`${detail.info.name || detail.model_name} aberta em modo visualização (em grupo)`);
+    } else {
+      showToast(`${detail.info.name || detail.model_name} aberta com dados salvos`);
+    }
     await fetchSnapshot();
   } catch (e) {
-    showToast(`Erro ao conectar: ${e}`, true);
+    showToast(`Erro ao abrir caixa: ${e}`, true);
   } finally {
     state.busy = false;
   }
@@ -596,7 +644,17 @@ function renderDetail() {
     `${d.model_name} (${d.color}) • PID 0x${d.pid.toString(16).toUpperCase()} • BLE ${d.ble_mac}` +
     (d.info.classic_mac ? ` • Classic ${d.info.classic_mac}` : "");
 
-  const badges = [`<span class="badge gold">Sessão BLE Persistente</span>`];
+  const isReadOnly = !d.gatt_session_open;
+  const inGroup = d.info.role === "Master" || d.info.role === "Slave" || d.auracast_active;
+  const badges = [];
+  if (d.gatt_session_open) {
+    badges.push(`<span class="badge gold">Sessão BLE Persistente</span>`);
+  } else if (d.group_locked) {
+    badges.push(`<span class="badge amber">Modo Visualização • Em Grupo</span>`);
+  } else {
+    badges.push(`<span class="badge">Modo Visualização</span>`);
+  }
+  if (d.is_a2dp_connected) badges.push(`<span class="badge green">Áudio PC (A2DP)</span>`);
   if (d.supports_partyboost) badges.push(`<span class="badge">PartyBoost</span>`);
   if (d.supports_auracast) badges.push(`<span class="badge blue">Auracast</span>`);
   document.getElementById("detailBadges").innerHTML = badges.join("");
@@ -615,29 +673,94 @@ function renderDetail() {
   }
 
   document.getElementById("detailFirmware").textContent = d.info.firmware_version || "--";
-  document.getElementById("detailRole").textContent = roleLabel(d.info.role || "Normal");
-  document.getElementById("toneToggle").checked = Boolean(d.info.feedback_tone);
+  document.getElementById("detailRole").textContent = d.auracast_active
+    ? `Auracast (${roleLabel(d.info.role || "Normal")})`
+    : roleLabel(d.info.role || "Normal");
+
+  const toneInput = document.getElementById("toneToggle");
+  toneInput.checked = Boolean(d.info.feedback_tone);
+  toneInput.disabled = isReadOnly;
+
+  const refreshBtn = document.getElementById("detailRefreshBtn");
+  const refreshSpan = refreshBtn.querySelector("span");
+  if (refreshSpan) {
+    refreshSpan.textContent = d.gatt_session_open ? "Sincronizar agora" : "Tentar conectar BLE";
+  }
+  document.getElementById("detailDisconnectBtn").classList.toggle("hidden", !d.gatt_session_open);
+
+  const protoDesc = document.getElementById("detailProtoDesc");
+  if (d.group_locked) {
+    protoDesc.textContent =
+      "O firmware trava edições de EQ enquanto está em grupo. Você pode visualizar o EQ atual ao lado e gerenciar o grupo abaixo.";
+  } else {
+    protoDesc.textContent = "Protocolos compatíveis com este hardware (comandos diretos na caixa)";
+  }
 
   const linkRow = document.getElementById("detailLinkButtons");
   const btns = [];
   if (d.supports_partyboost) {
-    btns.push(`<button class="btn-primary btn-sm" id="btnDetailPbOn">${SVG.partyboost}<span>Ligar PartyBoost</span></button>`);
+    if (inGroup && !d.auracast_active) {
+      btns.push(`<button class="btn-danger btn-sm" id="btnDetailPbOff"><span>Desligar PartyBoost</span></button>`);
+      btns.push(`<button class="btn-secondary btn-sm" id="btnDetailPbResync" title="Desliga e religa o PartyBoost (OFF → 900ms → ON) para sincronizar">${SVG.partyboost}<span>Reiniciar PartyBoost</span></button>`);
+    } else {
+      btns.push(`<button class="btn-primary btn-sm" id="btnDetailPbOn">${SVG.partyboost}<span>Ligar PartyBoost</span></button>`);
+    }
   }
   if (d.supports_auracast) {
-    btns.push(`<button class="btn-primary btn-sm" id="btnDetailAcOn">${SVG.auracast}<span>Ligar Auracast</span></button>`);
+    if (d.auracast_active) {
+      btns.push(`<button class="btn-danger btn-sm" id="btnDetailAcOff"><span>Desligar Auracast</span></button>`);
+    } else {
+      btns.push(`<button class="btn-primary btn-sm" id="btnDetailAcOn">${SVG.auracast}<span>Ligar Auracast</span></button>`);
+    }
   }
-  btns.push(`<button class="btn-secondary btn-sm" id="btnDetailLinkOff">Desligar Grupo</button>`);
+  if (!inGroup) {
+    btns.push(`<button class="btn-secondary btn-sm" id="btnDetailLinkOff">Desligar Grupo</button>`);
+  }
+
+  // Se esta caixa travou o BLE em grupo (ex.: Xtreme 4), oferece atalho pela caixa parceira acessivel (ex.: Boombox 3)!
+  let partnerSpeaker = null;
+  if (d.group_locked) {
+    partnerSpeaker = state.speakers.find(
+      (s) =>
+        s.ble_mac.toLowerCase() !== d.ble_mac.toLowerCase() &&
+        s.online &&
+        (s.role === "Master" || s.role === "Slave") &&
+        (s.is_gatt_session_open || s.is_ble_connectable)
+    );
+    if (partnerSpeaker) {
+      btns.push(
+        `<button class="btn-secondary btn-sm" id="btnDetailPartnerOff" title="Envia Desligar Grupo pela caixa parceira que está com BLE aberto"><span>Desligar grupo via ${escapeHtml(partnerSpeaker.display_name)}</span></button>`
+      );
+    }
+  }
+
   linkRow.innerHTML = btns.join("");
 
   document.getElementById("btnDetailPbOn")?.addEventListener("click", () =>
     triggerLinkMode(d.ble_mac, "partyboost", false, "PartyBoost ativado!")
   );
+  document.getElementById("btnDetailPbOff")?.addEventListener("click", () =>
+    triggerLinkMode(d.ble_mac, "off", false, "PartyBoost desligado!")
+  );
+  document.getElementById("btnDetailPbResync")?.addEventListener("click", () =>
+    triggerResyncLink(d.ble_mac, "partyboost", d.info.name || d.model_name)
+  );
   document.getElementById("btnDetailAcOn")?.addEventListener("click", () =>
     triggerLinkMode(d.ble_mac, "auracast", false, "Auracast ativado!")
+  );
+  document.getElementById("btnDetailAcOff")?.addEventListener("click", () =>
+    triggerLinkMode(d.ble_mac, "off", false, "Auracast desligado!")
   );
   document.getElementById("btnDetailLinkOff")?.addEventListener("click", () =>
     triggerLinkMode(d.ble_mac, "off", false, "Modo de grupo desligado!")
   );
+  if (partnerSpeaker) {
+    const pMac = partnerSpeaker.ble_mac;
+    const pName = partnerSpeaker.display_name;
+    document.getElementById("btnDetailPartnerOff")?.addEventListener("click", () =>
+      triggerLinkMode(pMac, "off", false, `Grupo desligado via ${pName}!`)
+    );
+  }
 
   renderEqSection(d);
 }
@@ -725,10 +848,23 @@ function renderEqSection(d) {
   const slidersBox = document.getElementById("eqSlidersContainer");
   const subtitle = document.getElementById("eqSubtitle");
   const stateHint = document.getElementById("eqStateHint");
+  const applyBtn = document.getElementById("eqApplyBtn");
+  const resetBtn = document.getElementById("eqResetBtn");
+  const isReadOnly = !d.gatt_session_open;
+  const hasSavedEq = Boolean(d.simple_eq || d.advanced_eq || d.advanced_7band_eq);
+
+  applyBtn.disabled = isReadOnly;
+  resetBtn.disabled = isReadOnly;
+  applyBtn.textContent = isReadOnly
+    ? (d.group_locked ? "Bloqueado em grupo" : "Somente leitura")
+    : "Aplicar na caixa";
+  slidersBox.closest(".eq-card")?.classList.toggle("readonly-eq", isReadOnly);
 
   if (d.eq_engine === "Simple3Band") {
     subtitle.textContent = "Equalizador nativo 3 bandas (-2 a +2 dB) • Boombox 3";
-    stateHint.textContent = "Personalizado 3 bandas (AA 6E)";
+    stateHint.textContent = isReadOnly
+      ? (hasSavedEq ? "Visualizando último EQ lido da caixa (somente leitura em grupo)" : "Conecte fora de grupo uma vez para memorizar o EQ atual")
+      : "Personalizado 3 bandas (AA 6E)";
     presetsRow.classList.add("hidden");
     const labels = ["Graves", "Médios", "Agudos"];
     slidersBox.innerHTML = labels.map((lbl, idx) => {
@@ -737,7 +873,7 @@ function renderEqSection(d) {
         <div class="eq-band-col">
           <span class="eq-val ${val === 0 ? "zero" : ""}" id="eq3Val${idx}">${fmtSigned(val)} dB</span>
           <div class="eq-vslider-wrap">
-            <input class="eq-vslider" type="range" min="-2" max="2" step="1" value="${val}" data-eq3="${idx}" />
+            <input class="eq-vslider" type="range" min="-2" max="2" step="1" value="${val}" data-eq3="${idx}" ${isReadOnly ? "disabled" : ""} />
           </div>
           <span class="eq-label">${lbl}</span>
         </div>
@@ -748,6 +884,7 @@ function renderEqSection(d) {
 
     slidersBox.querySelectorAll("[data-eq3]").forEach((inp) => {
       inp.addEventListener("input", () => {
+        if (isReadOnly) return;
         const i = Number(inp.dataset.eq3);
         const v = Number(inp.value);
         state.eqDraftSimple[i] = v;
@@ -759,14 +896,17 @@ function renderEqSection(d) {
     });
   } else if (d.eq_engine === "Advanced5BandBiquad") {
     subtitle.textContent = "Equalizador nativo 5 bandas (-6 a +6 dB) + Presets • Xtreme 4";
-    stateHint.textContent = state.eqActiveCategory ? `Perfil ativo na caixa: ${state.eqActiveCategory}` : "5 bandas (AA 97)";
+    const profileTxt = state.eqActiveCategory ? `Perfil ativo na caixa: ${state.eqActiveCategory}` : "5 bandas (AA 97)";
+    stateHint.textContent = isReadOnly
+      ? (hasSavedEq ? `${profileTxt} • Visualização (firmware trava edição em grupo)` : "Conecte fora de grupo uma vez para ler o EQ atual")
+      : profileTxt;
     presetsRow.classList.remove("hidden");
     const presets = ["JBL SIGNATURE", "CHILL", "ENERGETIC", "VOCAL"];
     presetsRow.innerHTML = presets.map((p) => `
-      <button class="preset-pill ${matchPresetActive(state.eqActiveCategory, p) ? "active" : ""}" data-preset="${p}">${p}</button>
+      <button class="preset-pill ${matchPresetActive(state.eqActiveCategory, p) ? "active" : ""}" data-preset="${p}" ${isReadOnly ? "disabled" : ""}>${p}</button>
     `).join("");
     presetsRow.querySelectorAll("[data-preset]").forEach((b) => {
-      b.addEventListener("click", () => applyPreset(d.ble_mac, b.dataset.preset));
+      b.addEventListener("click", () => { if (!isReadOnly) applyPreset(d.ble_mac, b.dataset.preset); });
     });
 
     const labels = ["125 Hz", "250 Hz", "1 kHz", "2 kHz", "4 kHz"];
@@ -776,7 +916,7 @@ function renderEqSection(d) {
         <div class="eq-band-col">
           <span class="eq-val ${val === 0 ? "zero" : ""}" id="eq5Val${idx}">${fmtSigned(val)}</span>
           <div class="eq-vslider-wrap">
-            <input class="eq-vslider" type="range" min="-6" max="6" step="1" value="${val}" data-eq5="${idx}" />
+            <input class="eq-vslider" type="range" min="-6" max="6" step="1" value="${val}" data-eq5="${idx}" ${isReadOnly ? "disabled" : ""} />
           </div>
           <span class="eq-label">${lbl}</span>
         </div>
@@ -787,6 +927,7 @@ function renderEqSection(d) {
 
     slidersBox.querySelectorAll("[data-eq5]").forEach((inp) => {
       inp.addEventListener("input", () => {
+        if (isReadOnly) return;
         const i = Number(inp.dataset.eq5);
         const v = Number(inp.value);
         state.eqDraft5[i] = v;
@@ -798,14 +939,17 @@ function renderEqSection(d) {
     });
   } else if (d.eq_engine === "Advanced7BandFloat") {
     subtitle.textContent = "Equalizador nativo 7 bandas paramétrico (-6 a +6 dB) • Flip 7";
-    stateHint.textContent = state.eqActiveCategory ? `Perfil ativo na caixa: ${state.eqActiveCategory}` : "7 bandas paramétricas (AA 97)";
+    const profileTxt = state.eqActiveCategory ? `Perfil ativo na caixa: ${state.eqActiveCategory}` : "7 bandas paramétricas (AA 97)";
+    stateHint.textContent = isReadOnly
+      ? (hasSavedEq ? `${profileTxt} • Visualização (somente leitura)` : "Conecte fora de grupo uma vez para ler o EQ atual")
+      : profileTxt;
     presetsRow.classList.remove("hidden");
     const presets = ["JBL SIGNATURE", "CHILL", "ENERGETIC", "VOCAL"];
     presetsRow.innerHTML = presets.map((p) => `
-      <button class="preset-pill ${matchPresetActive(state.eqActiveCategory, p) ? "active" : ""}" data-preset="${p}">${p}</button>
+      <button class="preset-pill ${matchPresetActive(state.eqActiveCategory, p) ? "active" : ""}" data-preset="${p}" ${isReadOnly ? "disabled" : ""}>${p}</button>
     `).join("");
     presetsRow.querySelectorAll("[data-preset]").forEach((b) => {
-      b.addEventListener("click", () => applyPreset(d.ble_mac, b.dataset.preset));
+      b.addEventListener("click", () => { if (!isReadOnly) applyPreset(d.ble_mac, b.dataset.preset); });
     });
 
     const labels = ["125", "250", "500", "1k", "2k", "4k", "8k"];
@@ -815,7 +959,7 @@ function renderEqSection(d) {
         <div class="eq-band-col">
           <span class="eq-val ${val === 0 ? "zero" : ""}" id="eq7Val${idx}">${fmtSigned(val)}</span>
           <div class="eq-vslider-wrap">
-            <input class="eq-vslider" type="range" min="-6" max="6" step="0.5" value="${val}" data-eq7="${idx}" />
+            <input class="eq-vslider" type="range" min="-6" max="6" step="0.5" value="${val}" data-eq7="${idx}" ${isReadOnly ? "disabled" : ""} />
           </div>
           <span class="eq-label">${lbl} Hz</span>
         </div>
@@ -826,6 +970,7 @@ function renderEqSection(d) {
 
     slidersBox.querySelectorAll("[data-eq7]").forEach((inp) => {
       inp.addEventListener("input", () => {
+        if (isReadOnly) return;
         const i = Number(inp.dataset.eq7);
         const v = Number(inp.value);
         state.eqDraft7[i] = v;
@@ -863,20 +1008,50 @@ async function applyPreset(bleMac, preset) {
 async function triggerLinkMode(bleMac, mode, isSecondary, okMessage) {
   if (state.busy) return;
   state.busy = true;
-  showToast(`Enviando comando Bluetooth (${mode})...`);
+  showToast(`Enviando comando Bluetooth (${mode}) com confirmação...`);
   try {
     await invoke("set_link_mode", { bleMac, mode, isSecondary });
     showToast(okMessage);
-    if (!isSecondary && state.detail && state.detail.ble_mac.toLowerCase() === bleMac.toLowerCase()) {
-      const updated = await invoke("refresh_active_speaker").catch(() => null);
+    if (state.detail) {
+      const updated = await invoke("open_speaker_panel", { bleMac: state.detail.ble_mac }).catch(() => null);
       if (updated) {
         state.detail = updated;
+        syncDetailDrafts(updated);
         renderDetail();
       }
     }
     await fetchSnapshot();
   } catch (e) {
-    showToast(`Falha: ${e}`, true);
+    const errTxt = String(e);
+    if (errTxt.includes("inacessivel") || errTxt.includes("Unreachable")) {
+      showToast("A caixa travou o BLE enquanto está em grupo — desligue pela caixa parceira ou pelo botão físico.", true);
+    } else {
+      showToast(`Falha: ${errTxt}`, true);
+    }
+  } finally {
+    state.busy = false;
+  }
+}
+
+async function triggerResyncLink(bleMac, mode, speakerName) {
+  if (state.busy) return;
+  state.busy = true;
+  const label = mode === "auracast" ? "Auracast" : "PartyBoost";
+  showToast(`Reiniciando ${label} em ${speakerName} (desligando e religando)...`);
+  try {
+    await invoke("resync_partyboost_speaker", { bleMac, mode });
+    showToast(`${label} reiniciado em ${speakerName} — sincronizando grupo!`);
+    if (state.detail) {
+      const updated = await invoke("open_speaker_panel", { bleMac: state.detail.ble_mac }).catch(() => null);
+      if (updated) {
+        state.detail = updated;
+        syncDetailDrafts(updated);
+        renderDetail();
+      }
+    }
+    await fetchSnapshot();
+  } catch (e) {
+    showToast(`Erro ao reiniciar ${label}: ${e}`, true);
   } finally {
     state.busy = false;
   }
@@ -946,15 +1121,17 @@ document.getElementById("protoAuracastBtn").addEventListener("click", () => {
 });
 
 document.getElementById("detailRefreshBtn").addEventListener("click", async () => {
-  if (state.busy) return;
+  if (state.busy || !state.detail) return;
   state.busy = true;
   try {
-    const d = await invoke("refresh_active_speaker");
+    const d = state.detail.gatt_session_open
+      ? await invoke("refresh_active_speaker")
+      : await invoke("open_speaker_panel", { bleMac: state.detail.ble_mac });
     if (d) {
       state.detail = d;
       syncDetailDrafts(d);
       renderDetail();
-      showToast("Status sincronizado direto da caixa");
+      showToast(d.gatt_session_open ? "Status sincronizado direto da caixa" : "Dados atualizados (BLE ainda travado em grupo)");
     }
     await fetchSnapshot();
   } catch (e) {

@@ -14,15 +14,27 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::Mutex as TokioMutex;
 use tracing::{info, warn};
 
-const BLE_TTL: Duration = Duration::from_secs(120);
+const BLE_TTL: Duration = Duration::from_secs(180);
+const GROUP_MEMBER_TTL: Duration = Duration::from_secs(600);
+const GROUP_CMD_GRACE: Duration = Duration::from_secs(12);
+const ACTIVE_BATT_POLL_INTERVAL: Duration = Duration::from_secs(60);
+const PASSIVE_BATT_PROBE_INTERVAL: Duration = Duration::from_secs(180);
+const BATT_CACHE_FRESH_MS: u64 = 15 * 60 * 1000;
 const MAX_WIRE_LOGS: usize = 120;
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedSpeaker {
@@ -43,6 +55,16 @@ pub struct SavedSpeaker {
     pub last_battery_percent: Option<u8>,
     pub last_charging: Option<bool>,
     pub last_firmware: Option<String>,
+    #[serde(default)]
+    pub last_feedback_tone: Option<bool>,
+    #[serde(default)]
+    pub last_simple_eq: Option<SimpleEqState>,
+    #[serde(default)]
+    pub last_adv_eq: Option<Advanced5BandEqState>,
+    #[serde(default)]
+    pub last_adv7_eq: Option<Advanced7BandEqState>,
+    #[serde(default)]
+    pub last_battery_ts_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +112,11 @@ pub struct SpeakerDetailDto {
     pub advanced_eq: Option<Advanced5BandEqState>,
     pub advanced_7band_eq: Option<Advanced7BandEqState>,
     pub gatt_session_open: bool,
+    pub group_locked: bool,
+    pub online: bool,
+    pub is_a2dp_connected: bool,
+    pub is_ble_connectable: bool,
+    pub auracast_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +169,14 @@ struct ActiveSession {
     last_adv7_eq: Option<Advanced7BandEqState>,
 }
 
+#[derive(Debug, Clone)]
+struct GroupMemberMemory {
+    role: DeviceRole,
+    auracast_active: bool,
+    confirmed_at: Instant,
+    from_command: bool,
+}
+
 pub struct AppState {
     scanner: Arc<StdMutex<Option<ContinuousBleScanner>>>,
     active: TokioMutex<Option<ActiveSession>>,
@@ -151,6 +186,12 @@ pub struct AppState {
     settings_path: PathBuf,
     toast_seq: AtomicU64,
     other_peripherals: StdMutex<Vec<BtPeripheralBattery>>,
+    /// Memoria de caixas atualmente em grupo PartyBoost/Auracast para nao sumirem quando o BLE silencia.
+    group_members: StdMutex<HashMap<String, GroupMemberMemory>>,
+    /// Controle de frequencia da leitura automatica de bateria direta via BLE GATT por caixa.
+    last_batt_probe: StdMutex<HashMap<String, Instant>>,
+    /// Ultima leitura de bateria na sessao GATT aberta.
+    last_active_batt_poll: StdMutex<Option<Instant>>,
     /// Mapa dispositivo -> ultimo % alertado (histerese anti-spam para notificacoes de bateria baixa).
     alerted_batteries: StdMutex<HashMap<String, u8>>,
     /// Identidades ocultadas manualmente pelo usuario na sessao atual (limpas ao clicar em Restaurar / Atualizar).
@@ -241,9 +282,24 @@ fn merge_saved_into(target: &mut SavedSpeaker, incoming: SavedSpeaker) {
     if incoming.last_battery_percent.is_some() {
         target.last_battery_percent = incoming.last_battery_percent;
         target.last_charging = incoming.last_charging;
+        if incoming.last_battery_ts_ms.is_some() {
+            target.last_battery_ts_ms = incoming.last_battery_ts_ms;
+        }
     }
     if incoming.last_firmware.is_some() {
         target.last_firmware = incoming.last_firmware;
+    }
+    if incoming.last_feedback_tone.is_some() {
+        target.last_feedback_tone = incoming.last_feedback_tone;
+    }
+    if incoming.last_simple_eq.is_some() {
+        target.last_simple_eq = incoming.last_simple_eq;
+    }
+    if incoming.last_adv_eq.is_some() {
+        target.last_adv_eq = incoming.last_adv_eq;
+    }
+    if incoming.last_adv7_eq.is_some() {
+        target.last_adv7_eq = incoming.last_adv7_eq;
     }
     if incoming.pid != 0 {
         target.pid = incoming.pid;
@@ -343,6 +399,9 @@ impl AppState {
             settings_path,
             toast_seq: AtomicU64::new(0),
             other_peripherals: StdMutex::new(Vec::new()),
+            group_members: StdMutex::new(HashMap::new()),
+            last_batt_probe: StdMutex::new(HashMap::new()),
+            last_active_batt_poll: StdMutex::new(None),
             alerted_batteries: StdMutex::new(HashMap::new()),
             dismissed: StdMutex::new(HashSet::new()),
             staged_update: StdMutex::new(None),
@@ -358,10 +417,7 @@ impl AppState {
     }
 
     fn push_log(&self, direction: &str, target: &str, message: impl Into<String>) {
-        let ts_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        let ts_ms = now_epoch_ms();
         let entry = WireLogEntry {
             ts_ms,
             direction: direction.to_string(),
@@ -454,6 +510,11 @@ impl AppState {
                     last_battery_percent: None,
                     last_charging: None,
                     last_firmware: None,
+                    last_feedback_tone: None,
+                    last_simple_eq: None,
+                    last_adv_eq: None,
+                    last_adv7_eq: None,
+                    last_battery_ts_ms: None,
                 });
             }
             deduplicate_saved(&mut list);
@@ -501,9 +562,13 @@ impl AppState {
                 if let Some(b) = info.battery {
                     existing.last_battery_percent = Some(b.percent);
                     existing.last_charging = Some(b.charging);
+                    existing.last_battery_ts_ms = Some(now_epoch_ms());
                 }
                 if let Some(ref fw) = info.firmware_version {
                     existing.last_firmware = Some(fw.clone());
+                }
+                if info.feedback_tone.is_some() {
+                    existing.last_feedback_tone = info.feedback_tone;
                 }
                 existing.pid = pid;
                 existing.mid = mid;
@@ -527,11 +592,129 @@ impl AppState {
                     last_battery_percent: info.battery.map(|b| b.percent),
                     last_charging: info.battery.map(|b| b.charging),
                     last_firmware: info.firmware_version.clone(),
+                    last_feedback_tone: info.feedback_tone,
+                    last_simple_eq: None,
+                    last_adv_eq: None,
+                    last_adv7_eq: None,
+                    last_battery_ts_ms: info.battery.map(|_| now_epoch_ms()),
                 });
             }
             deduplicate_saved(&mut list);
             self.persist_saved_locked(&list);
         }
+    }
+
+    fn persist_eq_and_tone(
+        &self,
+        ble_mac: &str,
+        pid: u16,
+        classic_mac: Option<&str>,
+        feedback_tone: Option<bool>,
+        simple: Option<&SimpleEqState>,
+        adv5: Option<&Advanced5BandEqState>,
+        adv7: Option<&Advanced7BandEqState>,
+    ) {
+        let classic_crc = compute_crc_from_classic(classic_mac);
+        if let Ok(mut list) = self.saved.lock() {
+            if let Some(sv) = list.iter_mut().find(|x| {
+                same_identity(
+                    x.pid,
+                    x.classic_mac_crc,
+                    x.classic_mac.as_deref(),
+                    &x.ble_mac,
+                    pid,
+                    classic_crc,
+                    classic_mac,
+                    ble_mac,
+                )
+            }) {
+                if feedback_tone.is_some() {
+                    sv.last_feedback_tone = feedback_tone;
+                }
+                if let Some(s) = simple {
+                    sv.last_simple_eq = Some(s.clone());
+                }
+                if let Some(a5) = adv5 {
+                    sv.last_adv_eq = Some(a5.clone());
+                }
+                if let Some(a7) = adv7 {
+                    sv.last_adv7_eq = Some(a7.clone());
+                }
+                self.persist_saved_locked(&list);
+            }
+        }
+    }
+
+    fn update_saved_battery(
+        &self,
+        ble_mac: &str,
+        pid: u16,
+        classic_mac_crc: Option<u16>,
+        classic_mac: Option<&str>,
+        bat: BatteryReading,
+    ) {
+        let eff_crc = classic_mac_crc
+            .filter(|&c| c != 0)
+            .or_else(|| compute_crc_from_classic(classic_mac));
+        if let Ok(mut list) = self.saved.lock() {
+            if let Some(sv) = list.iter_mut().find(|x| {
+                same_identity(
+                    x.pid,
+                    x.classic_mac_crc,
+                    x.classic_mac.as_deref(),
+                    &x.ble_mac,
+                    pid,
+                    eff_crc,
+                    classic_mac,
+                    ble_mac,
+                )
+            }) {
+                sv.last_battery_percent = Some(bat.percent);
+                sv.last_charging = Some(bat.charging);
+                sv.last_battery_ts_ms = Some(now_epoch_ms());
+                self.persist_saved_locked(&list);
+            }
+        }
+    }
+
+    fn record_group_state(
+        &self,
+        key: &str,
+        role: DeviceRole,
+        auracast_active: bool,
+        from_command: bool,
+    ) {
+        if let Ok(mut map) = self.group_members.lock() {
+            if matches!(role, DeviceRole::Master | DeviceRole::Slave) || auracast_active {
+                map.insert(
+                    key.to_string(),
+                    GroupMemberMemory {
+                        role,
+                        auracast_active,
+                        confirmed_at: Instant::now(),
+                        from_command,
+                    },
+                );
+            } else if from_command {
+                map.remove(key);
+            } else if let Some(prev) = map.get(key) {
+                // Evita que 1 beacon antigo em voo apague o estado logo apos o usuario ligar o grupo
+                if !(prev.from_command && prev.confirmed_at.elapsed() < GROUP_CMD_GRACE) {
+                    map.remove(key);
+                }
+            }
+        }
+    }
+
+    fn fresh_group_memory(&self, key: &str) -> Option<GroupMemberMemory> {
+        let mut map = self.group_members.lock().ok()?;
+        if let Some(mem) = map.get(key) {
+            if mem.confirmed_at.elapsed() <= GROUP_MEMBER_TTL {
+                return Some(mem.clone());
+            }
+            map.remove(key);
+        }
+        None
     }
 
     async fn build_snapshot(&self) -> SnapshotDto {
@@ -575,11 +758,12 @@ impl AppState {
             .and_then(|g| g.as_ref().map(|s| s.paired_jbl_classic()))
             .unwrap_or_default();
 
+        let now_ms = now_epoch_ms();
         let active_guard = self.active.lock().await;
         let active_ble_mac = active_guard.as_ref().map(|a| a.ble_mac.clone());
         let active_info = active_guard
             .as_ref()
-            .map(|a| (a.ble_mac.clone(), a.last_info.clone()));
+            .map(|a| (a.ble_mac.clone(), a.pid, a.last_info.clone()));
         drop(active_guard);
 
         let saved_list = self.saved.lock().map(|g| g.clone()).unwrap_or_default();
@@ -608,21 +792,68 @@ impl AppState {
                 )
             });
 
-            let is_open = active_ble_mac
-                .as_deref()
-                .map(|m| m.eq_ignore_ascii_case(&sp.ble_mac))
+            let canon_key = canonical_dismiss_key(
+                sp.adv.pid,
+                live_crc.or_else(|| saved_match.and_then(|s| s.classic_mac_crc)),
+                live_classic.or_else(|| saved_match.and_then(|s| s.classic_mac.as_deref())),
+                &sp.ble_mac,
+            );
+
+            let is_open = active_info
+                .as_ref()
+                .map(|(amac, apid, ainfo)| {
+                    same_identity(
+                        *apid,
+                        compute_crc_from_classic(ainfo.classic_mac.as_deref()),
+                        ainfo.classic_mac.as_deref(),
+                        amac,
+                        sp.adv.pid,
+                        live_crc,
+                        live_classic,
+                        &sp.ble_mac,
+                    )
+                })
                 .unwrap_or(false);
 
             let active_batt: Option<BatteryReading> = if is_open {
-                active_info.as_ref().and_then(|(_, i)| i.battery)
+                active_info.as_ref().and_then(|(_, _, i)| i.battery)
             } else {
                 None
             };
             let active_role = if is_open {
-                active_info.as_ref().and_then(|(_, i)| i.role)
+                active_info.as_ref().and_then(|(_, _, i)| i.role)
             } else {
                 None
             };
+
+            // Sincroniza memoria de grupo com o anuncio BLE / sessao ativa
+            let raw_role = active_role.unwrap_or(sp.adv.role);
+            let raw_ac = sp.adv.adv_auracast_active;
+            self.record_group_state(&canon_key, raw_role, raw_ac, false);
+            let group_mem = self.fresh_group_memory(&canon_key);
+            let eff_role = if matches!(raw_role, DeviceRole::Master | DeviceRole::Slave) {
+                raw_role
+            } else if let Some(ref gm) = group_mem {
+                gm.role
+            } else {
+                raw_role
+            };
+            let eff_ac = raw_ac || group_mem.as_ref().map(|g| g.auracast_active).unwrap_or(false);
+
+            // Evita exibir bateria antiga congelada de dias atras quando o beacon BLE mostra outro patamar
+            let coarse_pct = coarse_3bit_to_percent(sp.adv.battery_coarse_3bit);
+            let saved_batt_fresh = saved_match.and_then(|s| {
+                let pct = s.last_battery_percent?;
+                let age_ok = s
+                    .last_battery_ts_ms
+                    .map(|ts| now_ms.saturating_sub(ts) <= BATT_CACHE_FRESH_MS)
+                    .unwrap_or(false);
+                if age_ok || pct.abs_diff(coarse_pct) < 20 {
+                    Some((pct, s.last_charging))
+                } else {
+                    None
+                }
+            });
 
             let display_name = saved_match
                 .map(|s| s.name.clone())
@@ -662,23 +893,23 @@ impl AppState {
                     .map(|p| p.is_connected)
                     .unwrap_or(false),
                 is_gatt_session_open: is_open,
-                role: active_role.unwrap_or(sp.adv.role),
-                auracast_active: sp.adv.adv_auracast_active,
+                role: eff_role,
+                auracast_active: eff_ac,
                 supports_partyboost: sp.supports_partyboost,
                 supports_auracast: sp.supports_auracast,
                 eq_engine: spec.map(|s| s.eq_engine).unwrap_or(EqEngine::None),
                 battery_percent: active_batt
                     .map(|b| b.percent)
-                    .or_else(|| saved_match.and_then(|s| s.last_battery_percent)),
+                    .or_else(|| saved_batt_fresh.map(|(p, _)| p)),
                 battery_charging: active_batt
                     .map(|b| b.charging)
-                    .or_else(|| saved_match.and_then(|s| s.last_charging)),
+                    .or_else(|| saved_batt_fresh.and_then(|(_, c)| c)),
                 battery_coarse_3bit: Some(sp.adv.battery_coarse_3bit),
                 firmware: saved_match.and_then(|s| s.last_firmware.clone()),
             });
         }
 
-        // 2) Depois, caixas salvas em "Meus produtos" que estao offline/desligadas no momento
+        // 2) Depois, caixas salvas em "Meus produtos" (inclui caixas em grupo cujo BLE silenciou temporariamente!)
         for sv in &saved_list {
             if cards.iter().any(|c| {
                 same_identity(
@@ -694,9 +925,26 @@ impl AppState {
             }) {
                 continue;
             }
-            let is_open = active_ble_mac
-                .as_deref()
-                .map(|m| m.eq_ignore_ascii_case(&sv.ble_mac))
+            let canon_key = canonical_dismiss_key(
+                sv.pid,
+                sv.classic_mac_crc,
+                sv.classic_mac.as_deref(),
+                &sv.ble_mac,
+            );
+            let is_open = active_info
+                .as_ref()
+                .map(|(amac, apid, ainfo)| {
+                    same_identity(
+                        *apid,
+                        compute_crc_from_classic(ainfo.classic_mac.as_deref()),
+                        ainfo.classic_mac.as_deref(),
+                        amac,
+                        sv.pid,
+                        sv.classic_mac_crc,
+                        sv.classic_mac.as_deref(),
+                        &sv.ble_mac,
+                    )
+                })
                 .unwrap_or(false);
             let is_a2dp = sv
                 .classic_mac
@@ -707,14 +955,23 @@ impl AppState {
                         .any(|p| p.classic_mac.eq_ignore_ascii_case(cm) && p.is_connected)
                 })
                 .unwrap_or(false);
+
+            let group_mem = self.fresh_group_memory(&canon_key);
+            let in_mem_group = group_mem.is_some();
             let active_role = if is_open {
                 active_info
                     .as_ref()
-                    .and_then(|(_, i)| i.role)
+                    .and_then(|(_, _, i)| i.role)
                     .unwrap_or(DeviceRole::Normal)
+            } else if let Some(ref gm) = group_mem {
+                gm.role
             } else {
                 DeviceRole::Normal
             };
+            let eff_ac = group_mem
+                .as_ref()
+                .map(|g| g.auracast_active)
+                .unwrap_or(false);
 
             cards.push(SpeakerCardDto {
                 ble_mac: sv.ble_mac.clone(),
@@ -728,13 +985,13 @@ impl AppState {
                 slug: sv.slug.clone(),
                 color: sv.color.clone(),
                 image_path: resolve_speaker_image(&sv.slug, sv.mid),
-                rssi_dbm: -100,
-                online: is_open || is_a2dp,
+                rssi_dbm: if in_mem_group || is_a2dp { -65 } else { -100 },
+                online: is_open || is_a2dp || in_mem_group,
                 is_ble_connectable: is_open,
                 is_a2dp_connected: is_a2dp,
                 is_gatt_session_open: is_open,
                 role: active_role,
-                auracast_active: false,
+                auracast_active: eff_ac,
                 supports_partyboost: sv.supports_partyboost,
                 supports_auracast: sv.supports_auracast,
                 eq_engine: sv.eq_engine,
@@ -745,13 +1002,19 @@ impl AppState {
             });
         }
 
-        // Ordena: A2DP conectada primeiro, depois GATT aberta, depois online por RSSI
+        // Ordenacao estavel (nao oscila por flutuacao de 1 dBm de RSSI entre duas caixas conectadas!)
         cards.sort_by(|a, b| {
-            b.is_a2dp_connected
-                .cmp(&a.is_a2dp_connected)
+            let a_master = a.role == DeviceRole::Master;
+            let b_master = b.role == DeviceRole::Master;
+            let a_group = matches!(a.role, DeviceRole::Master | DeviceRole::Slave) || a.auracast_active;
+            let b_group = matches!(b.role, DeviceRole::Master | DeviceRole::Slave) || b.auracast_active;
+            b_master
+                .cmp(&a_master)
+                .then(b_group.cmp(&a_group))
+                .then(b.is_a2dp_connected.cmp(&a.is_a2dp_connected))
                 .then(b.is_gatt_session_open.cmp(&a.is_gatt_session_open))
                 .then(b.online.cmp(&a.online))
-                .then(b.rssi_dbm.cmp(&a.rssi_dbm))
+                .then(a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
         });
 
         let logs = self
@@ -850,28 +1113,71 @@ fn format_frames_hex(frames: &[AaFrame]) -> String {
         .join(" | ")
 }
 
-fn find_known_meta(state: &AppState, ble_mac: &str) -> (bool, Option<u16>, u8) {
+fn find_known_meta(state: &AppState, ble_mac: &str) -> (String, bool, Option<u16>, u8, Option<String>, Option<u16>) {
+    let saved_entry = state.saved.lock().ok().and_then(|list| {
+        list.iter()
+            .find(|s| s.ble_mac.eq_ignore_ascii_case(ble_mac))
+            .cloned()
+    });
+
     if let Ok(guard) = state.scanner.lock() {
         if let Some(ref sc) = *guard {
-            for sp in sc.snapshot(BLE_TTL) {
-                if sp.ble_mac.eq_ignore_ascii_case(ble_mac) {
-                    return (sp.ble_address_is_random, Some(sp.adv.pid), sp.adv.mid);
-                }
+            let snap = sc.snapshot(BLE_TTL);
+            if let Some(sp) = snap.iter().find(|sp| {
+                sp.ble_mac.eq_ignore_ascii_case(ble_mac)
+                    || saved_entry
+                        .as_ref()
+                        .map(|sv| {
+                            same_identity(
+                                sv.pid,
+                                sv.classic_mac_crc,
+                                sv.classic_mac.as_deref(),
+                                &sv.ble_mac,
+                                sp.adv.pid,
+                                sp.adv.classic_mac_crc,
+                                sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str()),
+                                &sp.ble_mac,
+                            )
+                        })
+                        .unwrap_or(false)
+            }) {
+                let classic = sp
+                    .paired_classic
+                    .as_ref()
+                    .map(|p| p.classic_mac.clone())
+                    .or_else(|| saved_entry.as_ref().and_then(|s| s.classic_mac.clone()));
+                let crc = sp
+                    .adv
+                    .classic_mac_crc
+                    .filter(|&c| c != 0)
+                    .or_else(|| saved_entry.as_ref().and_then(|s| s.classic_mac_crc));
+                return (
+                    sp.ble_mac.clone(),
+                    sp.ble_address_is_random,
+                    Some(sp.adv.pid),
+                    sp.adv.mid,
+                    classic,
+                    crc,
+                );
             }
         }
     }
-    if let Ok(list) = state.saved.lock() {
-        if let Some(sv) = list
-            .iter()
-            .find(|s| s.ble_mac.eq_ignore_ascii_case(ble_mac))
-        {
-            return (true, Some(sv.pid), sv.mid);
-        }
+
+    if let Some(sv) = saved_entry {
+        return (
+            sv.ble_mac,
+            true,
+            Some(sv.pid),
+            sv.mid,
+            sv.classic_mac,
+            sv.classic_mac_crc,
+        );
     }
-    (true, None, 0x01)
+
+    (ble_mac.to_uppercase(), true, None, 0x01, None, None)
 }
 
-fn build_detail_dto(active: &ActiveSession) -> SpeakerDetailDto {
+fn build_detail_dto(state: &AppState, active: &ActiveSession) -> SpeakerDetailDto {
     let spec = lookup_product(active.pid);
     let model_name = spec
         .map(|s| s.model_name.to_string())
@@ -880,6 +1186,37 @@ fn build_detail_dto(active: &ActiveSession) -> SpeakerDetailDto {
         .map(|s| s.slug.to_string())
         .unwrap_or_else(|| format!("pid_{:04x}", active.pid));
     let color = jbl_core::catalog::color_name(active.pid, active.mid).to_string();
+
+    let (is_a2dp, auracast_active) = state
+        .scanner
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.snapshot(BLE_TTL)))
+        .and_then(|list| {
+            list.into_iter().find(|sp| {
+                same_identity(
+                    active.pid,
+                    compute_crc_from_classic(active.last_info.classic_mac.as_deref()),
+                    active.last_info.classic_mac.as_deref(),
+                    &active.ble_mac,
+                    sp.adv.pid,
+                    sp.adv.classic_mac_crc,
+                    sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str()),
+                    &sp.ble_mac,
+                )
+            })
+        })
+        .map(|sp| {
+            (
+                sp.paired_classic
+                    .as_ref()
+                    .map(|p| p.is_connected)
+                    .unwrap_or(false),
+                sp.adv.adv_auracast_active,
+            )
+        })
+        .unwrap_or((false, false));
+
     SpeakerDetailDto {
         ble_mac: active.ble_mac.clone(),
         pid: active.pid,
@@ -895,17 +1232,116 @@ fn build_detail_dto(active: &ActiveSession) -> SpeakerDetailDto {
         advanced_eq: active.last_adv_eq.clone(),
         advanced_7band_eq: active.last_adv7_eq.clone(),
         gatt_session_open: true,
+        group_locked: false,
+        online: true,
+        is_a2dp_connected: is_a2dp,
+        is_ble_connectable: true,
+        auracast_active,
     }
+}
+
+async fn build_readonly_detail_dto(state: &AppState, ble_mac: &str) -> Result<SpeakerDetailDto, String> {
+    let snap = state.build_snapshot().await;
+    let card = snap
+        .speakers
+        .into_iter()
+        .find(|c| c.ble_mac.eq_ignore_ascii_case(ble_mac))
+        .ok_or_else(|| format!("Caixa {ble_mac} não encontrada na lista atual."))?;
+
+    let saved_match = state.saved.lock().ok().and_then(|list| {
+        list.iter()
+            .find(|s| {
+                same_identity(
+                    s.pid,
+                    s.classic_mac_crc,
+                    s.classic_mac.as_deref(),
+                    &s.ble_mac,
+                    card.pid,
+                    card.classic_mac_crc,
+                    card.classic_mac.as_deref(),
+                    &card.ble_mac,
+                )
+            })
+            .cloned()
+    });
+
+    let battery = card
+        .battery_percent
+        .or_else(|| card.battery_coarse_3bit.map(coarse_3bit_to_percent))
+        .map(|pct| BatteryReading {
+            percent: pct,
+            charging: card.battery_charging.unwrap_or(false),
+            raw_byte: pct,
+        });
+
+    let info = SpeakerDevInfo {
+        pid: Some(card.pid),
+        mid: Some(card.mid),
+        name: Some(card.display_name.clone()),
+        classic_mac: card.classic_mac.clone(),
+        battery,
+        firmware_version: card.firmware.clone(),
+        feedback_tone: saved_match.as_ref().and_then(|s| s.last_feedback_tone),
+        role: Some(card.role),
+        ..Default::default()
+    };
+
+    let in_group =
+        matches!(card.role, DeviceRole::Master | DeviceRole::Slave) || card.auracast_active;
+
+    Ok(SpeakerDetailDto {
+        ble_mac: card.ble_mac,
+        pid: card.pid,
+        model_name: card.model_name,
+        slug: card.slug,
+        color: card.color,
+        image_path: card.image_path,
+        supports_partyboost: card.supports_partyboost,
+        supports_auracast: card.supports_auracast,
+        eq_engine: card.eq_engine,
+        info,
+        simple_eq: saved_match.as_ref().and_then(|s| s.last_simple_eq.clone()),
+        advanced_eq: saved_match.as_ref().and_then(|s| s.last_adv_eq.clone()),
+        advanced_7band_eq: saved_match.as_ref().and_then(|s| s.last_adv7_eq.clone()),
+        gatt_session_open: false,
+        group_locked: in_group && !card.is_ble_connectable,
+        online: card.online,
+        is_a2dp_connected: card.is_a2dp_connected,
+        is_ble_connectable: card.is_ble_connectable,
+        auracast_active: card.auracast_active,
+    })
 }
 
 async fn ensure_active_session<'a>(
     state: &'a AppState,
     ble_mac: &str,
 ) -> Result<tokio::sync::MutexGuard<'a, Option<ActiveSession>>, String> {
+    let (resolved_mac, is_random, known_pid, mid, known_classic, known_crc) =
+        find_known_meta(state, ble_mac);
+
     let mut guard = state.active.lock().await;
     if let Some(ref act) = *guard {
-        if act.ble_mac.eq_ignore_ascii_case(ble_mac) {
-            return Ok(guard);
+        let same_spk = act.ble_mac.eq_ignore_ascii_case(ble_mac)
+            || act.ble_mac.eq_ignore_ascii_case(&resolved_mac)
+            || same_identity(
+                act.pid,
+                compute_crc_from_classic(act.last_info.classic_mac.as_deref()),
+                act.last_info.classic_mac.as_deref(),
+                &act.ble_mac,
+                known_pid.unwrap_or(0),
+                known_crc,
+                known_classic.as_deref(),
+                &resolved_mac,
+            );
+        if same_spk {
+            if act.session.is_connected() {
+                return Ok(guard);
+            }
+            state.push_log(
+                "INFO",
+                &act.ble_mac,
+                "Sessao BLE antiga caiu no radio — reconectando automaticamente...",
+            );
         }
     }
 
@@ -915,24 +1351,27 @@ async fn ensure_active_session<'a>(
         old.session.close();
     }
 
-    let addr = parse_mac_str(ble_mac).ok_or_else(|| format!("MAC BLE invalido: {}", ble_mac))?;
-    let (is_random, known_pid, mid) = find_known_meta(state, ble_mac);
+    let addr =
+        parse_mac_str(&resolved_mac).ok_or_else(|| format!("MAC BLE invalido: {}", resolved_mac))?;
 
     state.push_log(
         "INFO",
-        ble_mac,
-        format!("Abrindo conexao BLE GATT (PID={:?})...", known_pid.map(|p| format!("0x{:04X}", p))),
+        &resolved_mac,
+        format!(
+            "Abrindo conexao BLE GATT (PID={:?})...",
+            known_pid.map(|p| format!("0x{:04X}", p))
+        ),
     );
 
     let mut session = JblSpeakerSession::connect(addr, is_random, known_pid)
         .await
         .map_err(|e| {
-            state.push_log("ERR", ble_mac, format!("Falha GATT: {e}"));
+            state.push_log("ERR", &resolved_mac, format!("Falha GATT: {e}"));
             format!("{e}")
         })?;
 
     let info = session.read_full_info().await.map_err(|e| {
-        state.push_log("ERR", ble_mac, format!("Falha read_full_info: {e}"));
+        state.push_log("ERR", &resolved_mac, format!("Falha read_full_info: {e}"));
         format!("{e}")
     })?;
 
@@ -948,29 +1387,60 @@ async fn ensure_active_session<'a>(
     match eq_engine {
         EqEngine::Simple3Band => {
             if let Ok((st, frames)) = session.read_simple_eq().await {
-                state.push_log("RX", ble_mac, format!("SimpleEQ: {}", format_frames_hex(&frames)));
+                state.push_log(
+                    "RX",
+                    &resolved_mac,
+                    format!("SimpleEQ: {}", format_frames_hex(&frames)),
+                );
                 simple_eq = st;
             }
         }
         EqEngine::Advanced5BandBiquad => {
             if let Ok((st, frames)) = session.read_advanced_eq().await {
-                state.push_log("RX", ble_mac, format!("AdvEQ 5B: {}", format_frames_hex(&frames)));
+                state.push_log(
+                    "RX",
+                    &resolved_mac,
+                    format!("AdvEQ 5B: {}", format_frames_hex(&frames)),
+                );
                 adv_eq = st;
             }
         }
         EqEngine::Advanced7BandFloat => {
             if let Ok((st, frames)) = session.read_flip7_eq().await {
-                state.push_log("RX", ble_mac, format!("AdvEQ 7B: {}", format_frames_hex(&frames)));
+                state.push_log(
+                    "RX",
+                    &resolved_mac,
+                    format!("AdvEQ 7B: {}", format_frames_hex(&frames)),
+                );
                 adv7_eq = st;
             }
         }
         EqEngine::None => {}
     }
 
-    state.upsert_from_gatt_info(ble_mac, resolved_pid, resolved_mid, &info);
+    state.upsert_from_gatt_info(&resolved_mac, resolved_pid, resolved_mid, &info);
+    state.persist_eq_and_tone(
+        &resolved_mac,
+        resolved_pid,
+        info.classic_mac.as_deref().or(known_classic.as_deref()),
+        info.feedback_tone,
+        simple_eq.as_ref(),
+        adv_eq.as_ref(),
+        adv7_eq.as_ref(),
+    );
+    if let Some(role) = info.role {
+        let ckey = canonical_dismiss_key(
+            resolved_pid,
+            known_crc,
+            info.classic_mac.as_deref().or(known_classic.as_deref()),
+            &resolved_mac,
+        );
+        state.record_group_state(&ckey, role, false, false);
+    }
+
     state.push_log(
         "RX",
-        ble_mac,
+        &resolved_mac,
         format!(
             "Conectado: {} | Bat={:?} | FW={:?} | Role={:?}",
             info.name.as_deref().unwrap_or("-"),
@@ -980,8 +1450,12 @@ async fn ensure_active_session<'a>(
         ),
     );
 
+    if let Ok(mut lp) = state.last_active_batt_poll.lock() {
+        *lp = Some(Instant::now());
+    }
+
     *guard = Some(ActiveSession {
-        ble_mac: ble_mac.to_uppercase(),
+        ble_mac: resolved_mac.to_uppercase(),
         pid: resolved_pid,
         mid: resolved_mid,
         session,
@@ -1006,8 +1480,53 @@ async fn connect_speaker(
     ble_mac: String,
 ) -> Result<SpeakerDetailDto, String> {
     let guard = ensure_active_session(&state, &ble_mac).await?;
-    let dto = build_detail_dto(guard.as_ref().unwrap());
+    let dto = build_detail_dto(&state, guard.as_ref().unwrap());
     drop(guard);
+    let _ = app.emit("speakers-updated", ());
+    Ok(dto)
+}
+
+/// Abre o painel da caixa a partir de "Minhas Caixas" MESMO quando ela está bloqueada em grupo:
+/// - Se o BLE estiver disponível/conectável, abre a sessão GATT ao vivo com controle completo;
+/// - Se o firmware bloquear novas conexões BLE em grupo (ex.: Xtreme 4 em PartyBoost/Auracast),
+///   abre o painel em modo visualização com a última equalização lida + botões de controle de grupo.
+#[tauri::command]
+async fn open_speaker_panel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+) -> Result<SpeakerDetailDto, String> {
+    let snap = state.build_snapshot().await;
+    let card_opt = snap
+        .speakers
+        .iter()
+        .find(|c| c.ble_mac.eq_ignore_ascii_case(&ble_mac))
+        .cloned();
+
+    let should_try_gatt = card_opt
+        .as_ref()
+        .map(|c| c.is_gatt_session_open || (c.online && c.is_ble_connectable))
+        .unwrap_or(true);
+
+    if should_try_gatt {
+        match ensure_active_session(&state, &ble_mac).await {
+            Ok(guard) => {
+                let dto = build_detail_dto(&state, guard.as_ref().unwrap());
+                drop(guard);
+                let _ = app.emit("speakers-updated", ());
+                return Ok(dto);
+            }
+            Err(e) => {
+                state.push_log(
+                    "INFO",
+                    &ble_mac,
+                    format!("Abrindo em modo visualizacao (BLE indisponivel no momento: {e})"),
+                );
+            }
+        }
+    }
+
+    let dto = build_readonly_detail_dto(&state, &ble_mac).await?;
     let _ = app.emit("speakers-updated", ());
     Ok(dto)
 }
@@ -1049,7 +1568,16 @@ async fn refresh_active_speaker(
         EqEngine::None => {}
     }
     state.upsert_from_gatt_info(&act.ble_mac, act.pid, act.mid, &info);
-    let dto = build_detail_dto(act);
+    state.persist_eq_and_tone(
+        &act.ble_mac,
+        act.pid,
+        info.classic_mac.as_deref(),
+        info.feedback_tone,
+        act.last_simple_eq.as_ref(),
+        act.last_adv_eq.as_ref(),
+        act.last_adv7_eq.as_ref(),
+    );
+    let dto = build_detail_dto(&state, act);
     drop(guard);
     let _ = app.emit("speakers-updated", ());
     Ok(Some(dto))
@@ -1098,10 +1626,121 @@ async fn set_feedback_tone(
     } else {
         act.last_info.feedback_tone = Some(enabled);
     }
-    let dto = build_detail_dto(act);
+    state.persist_eq_and_tone(
+        &act.ble_mac,
+        act.pid,
+        act.last_info.classic_mac.as_deref(),
+        act.last_info.feedback_tone,
+        None,
+        None,
+        None,
+    );
+    let dto = build_detail_dto(&state, act);
     drop(guard);
     let _ = app.emit("speakers-updated", ());
     Ok(dto)
+}
+
+fn extract_role_from_frames(frames: &[AaFrame], fallback_mode: LinkMode) -> DeviceRole {
+    for f in frames.iter().rev() {
+        if f.cmd == 0x16 && !f.payload.is_empty() {
+            return DeviceRole::from_byte(f.payload[0]);
+        }
+        if f.cmd == 0x6B && !f.payload.is_empty() {
+            return match f.payload[0] {
+                0 => DeviceRole::Normal,
+                1 => DeviceRole::Master,
+                2 => DeviceRole::Slave,
+                _ => match fallback_mode {
+                    LinkMode::Off => DeviceRole::Normal,
+                    _ => DeviceRole::Master,
+                },
+            };
+        }
+    }
+    match fallback_mode {
+        LinkMode::Off => DeviceRole::Normal,
+        LinkMode::PartyBoost | LinkMode::Auracast => DeviceRole::Master,
+    }
+}
+
+/// Se duas caixas PartyBoost acabarem ambas como `Master` isoladas (ex.: Boombox 3 + Xtreme 4),
+/// reinicia automaticamente o PartyBoost (`OFF -> 900ms -> PartyBoost`) na outra caixa acessível
+/// para que elas se enxerguem e sincronizem o áudio sem o usuário precisar desligar/religar manualmente.
+async fn try_auto_resync_conflicting_master(state: &AppState, triggered_key: &str) {
+    let snap = state.build_snapshot().await;
+    let other_master = snap.speakers.into_iter().find(|c| {
+        let k = canonical_dismiss_key(c.pid, c.classic_mac_crc, c.classic_mac.as_deref(), &c.ble_mac);
+        k != triggered_key
+            && c.online
+            && c.supports_partyboost
+            && !c.auracast_active
+            && c.role == DeviceRole::Master
+            && (c.is_gatt_session_open || c.is_ble_connectable)
+    });
+
+    let Some(target) = other_master else {
+        return;
+    };
+
+    state.push_log(
+        "INFO",
+        &target.ble_mac,
+        format!(
+            "Conflito Master+Master detectado — reiniciando PartyBoost automaticamente em {} para sincronizar...",
+            target.display_name
+        ),
+    );
+
+    // Tenta pela sessao ativa aberta se for a mesma caixa, ou via sessao BLE temporaria
+    {
+        let mut ag = state.active.lock().await;
+        if let Some(ref mut act) = *ag {
+            if act.ble_mac.eq_ignore_ascii_case(&target.ble_mac) && act.session.is_connected() {
+                if let Ok(rf) = act.session.resync_link_mode(LinkMode::PartyBoost).await {
+                    let new_role = extract_role_from_frames(&rf, LinkMode::PartyBoost);
+                    act.last_info.role = Some(new_role);
+                    let tk = canonical_dismiss_key(
+                        target.pid,
+                        target.classic_mac_crc,
+                        target.classic_mac.as_deref(),
+                        &target.ble_mac,
+                    );
+                    state.record_group_state(&tk, new_role, false, true);
+                    state.push_log(
+                        "RX",
+                        &target.ble_mac,
+                        format!("Auto-resync concluido (Role={:?}): {}", new_role, format_frames_hex(&rf)),
+                    );
+                }
+                return;
+            }
+        }
+    }
+
+    if let Some(addr) = parse_mac_str(&target.ble_mac) {
+        if let Ok(mut tmp) =
+            JblSpeakerSession::connect(addr, target.ble_address_is_random, Some(target.pid)).await
+        {
+            if let Ok(rf) = tmp.resync_link_mode(LinkMode::PartyBoost).await {
+                let new_role = extract_role_from_frames(&rf, LinkMode::PartyBoost);
+                let tk = canonical_dismiss_key(
+                    target.pid,
+                    target.classic_mac_crc,
+                    target.classic_mac.as_deref(),
+                    &target.ble_mac,
+                );
+                state.record_group_state(&tk, new_role, false, true);
+                state.push_log(
+                    "RX",
+                    &target.ble_mac,
+                    format!("Auto-resync BLE concluido (Role={:?}): {}", new_role, format_frames_hex(&rf)),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            tmp.close();
+        }
+    }
 }
 
 #[tauri::command]
@@ -1119,47 +1758,91 @@ async fn set_link_mode(
         other => return Err(format!("Modo invalido: {}", other)),
     };
 
+    let (resolved_mac, is_random, known_pid, _, known_classic, known_crc) =
+        find_known_meta(&state, &ble_mac);
+    let canon_key = canonical_dismiss_key(
+        known_pid.unwrap_or(0),
+        known_crc,
+        known_classic.as_deref(),
+        &resolved_mac,
+    );
+
     if !is_secondary {
         // Caixa PRINCIPAL: usa e MANTEM a sessao BLE persistente aberta (validado ao vivo na Boombox 3!)
-        // para permitir desligar PartyBoost/Auracast depois pela mesma conexao.
-        let mut guard = ensure_active_session(&state, &ble_mac).await?;
-        let act = guard.as_mut().unwrap();
-        state.push_log(
-            "TX",
-            &act.ble_mac,
-            format!("AA 6A 01 {:02x} ({:?} na principal)", link_mode.wire_byte(), link_mode),
-        );
-        let frames = act
-            .session
-            .set_link_mode(link_mode)
-            .await
-            .map_err(|e| {
-                state.push_log("ERR", &act.ble_mac, format!("{e}"));
-                format!("{e}")
-            })?;
-        let rx_str = format_frames_hex(&frames);
-        state.push_log("RX", &act.ble_mac, &rx_str);
-        // Atualiza role local imediatamente
-        for f in &frames {
-            if f.cmd == 0x16 && !f.payload.is_empty() {
-                act.last_info.role = Some(DeviceRole::from_byte(f.payload[0]));
-            } else if f.cmd == 0x6B && !f.payload.is_empty() && f.payload[0] == 0 {
-                act.last_info.role = Some(DeviceRole::Normal);
+        // Se a sessao ativa falhar (zumbi), fecha, reconecta limpo 1x e reenvia automaticamente!
+        let mut frames_opt: Option<Vec<AaFrame>> = None;
+        let mut last_err = String::new();
+
+        for pass in 1..=2u8 {
+            let mut guard = match ensure_active_session(&state, &resolved_mac).await {
+                Ok(g) => g,
+                Err(e) => {
+                    last_err = e;
+                    break;
+                }
+            };
+            let act = guard.as_mut().unwrap();
+            state.push_log(
+                "TX",
+                &act.ble_mac,
+                format!(
+                    "AA 6A 01 {:02x} ({:?} na principal, tentativa {})",
+                    link_mode.wire_byte(),
+                    link_mode,
+                    pass
+                ),
+            );
+            match act.session.set_link_mode(link_mode).await {
+                Ok(frames) => {
+                    let rx_str = format_frames_hex(&frames);
+                    state.push_log("RX", &act.ble_mac, &rx_str);
+                    let new_role = extract_role_from_frames(&frames, link_mode);
+                    act.last_info.role = Some(new_role);
+                    state.record_group_state(
+                        &canon_key,
+                        new_role,
+                        link_mode == LinkMode::Auracast,
+                        true,
+                    );
+                    frames_opt = Some(frames);
+                    drop(guard);
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("{e}");
+                    state.push_log("ERR", &act.ble_mac, format!("Tentativa {pass} falhou: {e}"));
+                    if pass == 1 {
+                        if let Some(dead) = guard.take() {
+                            dead.session.close();
+                        }
+                        drop(guard);
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                    }
+                }
             }
         }
-        drop(guard);
+
+        let Some(frames) = frames_opt else {
+            return Err(last_err);
+        };
+
+        let new_role = extract_role_from_frames(&frames, link_mode);
+        if link_mode == LinkMode::PartyBoost && new_role == DeviceRole::Master {
+            try_auto_resync_conflicting_master(&state, &canon_key).await;
+        }
+
         let _ = app.emit("speakers-updated", ());
-        return Ok(rx_str);
+        return Ok(format_frames_hex(&frames));
     }
 
     // Caixa SECUNDARIA / PROXIMA ("Adicionar colunas"):
-    // Espelha PartyBoostViewModel.kt: abre BLE temporario -> AA 6A 01 <mode> -> AA 17 00 -> fecha BLE na hora!
-    let addr = parse_mac_str(&ble_mac).ok_or_else(|| format!("MAC invalido: {}", ble_mac))?;
-    let (is_random, known_pid, _) = find_known_meta(&state, &ble_mac);
+    // Espelha PartyBoostViewModel.kt: abre BLE temporario -> settle -> AA 6A 01 <mode> (com ACK+retry) -> AA 17 00 -> flush -> fecha BLE!
+    let addr =
+        parse_mac_str(&resolved_mac).ok_or_else(|| format!("MAC invalido: {}", resolved_mac))?;
 
     state.push_log(
         "TX",
-        &ble_mac,
+        &resolved_mac,
         format!(
             "Adicionando caixa proxima em {:?} (BLE temporario -> AA 6A 01 {:02x} -> fechar)",
             link_mode,
@@ -1170,24 +1853,116 @@ async fn set_link_mode(
     let mut temp_session = JblSpeakerSession::connect(addr, is_random, known_pid)
         .await
         .map_err(|e| {
-            state.push_log("ERR", &ble_mac, format!("Falha BLE secundaria: {e}"));
+            state.push_log("ERR", &resolved_mac, format!("Falha BLE secundaria: {e}"));
             format!("{e}")
         })?;
 
     let res = temp_session.set_link_mode(link_mode).await;
-    // Fecha imediatamente para liberar o radio da caixa secundaria sincronizar audio com a principal!
+    // Aguarda flush completo no adaptador BLE do Windows antes de fechar handles COM
+    tokio::time::sleep(Duration::from_millis(300)).await;
     temp_session.close();
 
     let frames = res.map_err(|e| {
-        state.push_log("ERR", &ble_mac, format!("Erro SetLinkMode secundaria: {e}"));
+        state.push_log("ERR", &resolved_mac, format!("Erro SetLinkMode secundaria: {e}"));
         format!("{e}")
     })?;
+
+    let new_role = match link_mode {
+        LinkMode::Off => DeviceRole::Normal,
+        LinkMode::PartyBoost | LinkMode::Auracast => {
+            let parsed = extract_role_from_frames(&frames, link_mode);
+            if parsed == DeviceRole::Normal {
+                DeviceRole::Slave
+            } else {
+                parsed
+            }
+        }
+    };
+    state.record_group_state(&canon_key, new_role, link_mode == LinkMode::Auracast, true);
+
     let rx_str = format_frames_hex(&frames);
     state.push_log(
         "RX",
-        &ble_mac,
-        format!("Secundaria sincronizada e BLE liberado: {}", rx_str),
+        &resolved_mac,
+        format!("Secundaria sincronizada (Role={:?}) e BLE liberado: {}", new_role, rx_str),
     );
+
+    if link_mode == LinkMode::PartyBoost && new_role == DeviceRole::Master {
+        try_auto_resync_conflicting_master(&state, &canon_key).await;
+    }
+
+    let _ = app.emit("speakers-updated", ());
+    Ok(rx_str)
+}
+
+/// Reinicia o enlace de uma caixa (OFF -> pausa 900ms -> PartyBoost/Auracast) com 1 clique.
+/// Resolve diretamente o caso em que Boombox 3 + Xtreme 4 estão ambas em PartyBoost mas não se conectam.
+#[tauri::command]
+async fn resync_partyboost_speaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ble_mac: String,
+    mode: String,
+) -> Result<String, String> {
+    let link_mode = match mode.to_lowercase().as_str() {
+        "auracast" | "ac" => LinkMode::Auracast,
+        _ => LinkMode::PartyBoost,
+    };
+
+    let (resolved_mac, is_random, known_pid, _, known_classic, known_crc) =
+        find_known_meta(&state, &ble_mac);
+    let canon_key = canonical_dismiss_key(
+        known_pid.unwrap_or(0),
+        known_crc,
+        known_classic.as_deref(),
+        &resolved_mac,
+    );
+
+    state.push_log(
+        "TX",
+        &resolved_mac,
+        format!("Reiniciando {:?} (OFF -> 900ms -> ON) para resincronizar grupo...", link_mode),
+    );
+
+    // Se a caixa ja esta na sessao ativa conectada, usa ela; senao abre sessao ativa limpa
+    let frames = {
+        let mut guard = ensure_active_session(&state, &resolved_mac).await;
+        match guard {
+            Ok(ref mut g) => {
+                let act = g.as_mut().unwrap();
+                let rf = act
+                    .session
+                    .resync_link_mode(link_mode)
+                    .await
+                    .map_err(|e| format!("{e}"))?;
+                let new_role = extract_role_from_frames(&rf, link_mode);
+                act.last_info.role = Some(new_role);
+                state.record_group_state(&canon_key, new_role, link_mode == LinkMode::Auracast, true);
+                rf
+            }
+            Err(_) => {
+                // Fallback temporario direto
+                let addr = parse_mac_str(&resolved_mac)
+                    .ok_or_else(|| format!("MAC invalido: {}", resolved_mac))?;
+                let mut tmp = JblSpeakerSession::connect(addr, is_random, known_pid)
+                    .await
+                    .map_err(|e| format!("{e}"))?;
+                let rf = tmp
+                    .resync_link_mode(link_mode)
+                    .await
+                    .map_err(|e| format!("{e}"));
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                tmp.close();
+                let rf = rf?;
+                let new_role = extract_role_from_frames(&rf, link_mode);
+                state.record_group_state(&canon_key, new_role, link_mode == LinkMode::Auracast, true);
+                rf
+            }
+        }
+    };
+
+    let rx_str = format_frames_hex(&frames);
+    state.push_log("RX", &resolved_mac, format!("Resync concluido: {}", rx_str));
     let _ = app.emit("speakers-updated", ());
     Ok(rx_str)
 }
@@ -1224,7 +1999,16 @@ async fn set_simple_eq(
         mid: mid.clamp(-2, 2),
         treble: treble.clamp(-2, 2),
     });
-    let dto = build_detail_dto(act);
+    state.persist_eq_and_tone(
+        &act.ble_mac,
+        act.pid,
+        act.last_info.classic_mac.as_deref(),
+        None,
+        act.last_simple_eq.as_ref(),
+        None,
+        None,
+    );
+    let dto = build_detail_dto(&state, act);
     drop(guard);
     let _ = app.emit("speakers-updated", ());
     Ok(dto)
@@ -1255,7 +2039,16 @@ async fn set_5band_eq(
         scope: 6,
         custom_bands: bands.to_vec(),
     });
-    let dto = build_detail_dto(act);
+    state.persist_eq_and_tone(
+        &act.ble_mac,
+        act.pid,
+        act.last_info.classic_mac.as_deref(),
+        None,
+        None,
+        act.last_adv_eq.as_ref(),
+        None,
+    );
+    let dto = build_detail_dto(&state, act);
     drop(guard);
     let _ = app.emit("speakers-updated", ());
     Ok(dto)
@@ -1287,7 +2080,16 @@ async fn set_7band_eq(
         custom_gains: gains.to_vec(),
         frequencies: vec![125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0],
     });
-    let dto = build_detail_dto(act);
+    state.persist_eq_and_tone(
+        &act.ble_mac,
+        act.pid,
+        act.last_info.classic_mac.as_deref(),
+        None,
+        None,
+        None,
+        act.last_adv7_eq.as_ref(),
+    );
+    let dto = build_detail_dto(&state, act);
     drop(guard);
     let _ = app.emit("speakers-updated", ());
     Ok(dto)
@@ -1332,7 +2134,16 @@ async fn set_preset_eq(
         }
         _ => {}
     }
-    let dto = build_detail_dto(act);
+    state.persist_eq_and_tone(
+        &act.ble_mac,
+        act.pid,
+        act.last_info.classic_mac.as_deref(),
+        None,
+        act.last_simple_eq.as_ref(),
+        act.last_adv_eq.as_ref(),
+        act.last_adv7_eq.as_ref(),
+    );
+    let dto = build_detail_dto(&state, act);
     drop(guard);
     let _ = app.emit("speakers-updated", ());
     Ok(dto)
@@ -1983,7 +2794,7 @@ pub fn run() {
                         st.push_log(
                             "INFO",
                             "BLE",
-                            "Scanner BLE continuo (0x0057, TTL 120s) iniciado no adaptador Windows",
+                            "Scanner BLE continuo (0x0057, TTL 180s) iniciado no adaptador Windows",
                         );
                         info!("Scanner BLE continuo iniciado");
                         if handle_bg.get_webview_window("main").is_some() {
@@ -2020,7 +2831,7 @@ pub fn run() {
                     let st = handle_bat.state::<AppState>();
                     let cfg = st.settings.lock().map(|s| s.clone()).unwrap_or_default();
 
-                    // Lê baterias de fones e outros periféricos Bluetooth via CfgMgr32 (~1-2 ms, zero PowerShell)
+                    // Lê baterias SOMENTE de periféricos Bluetooth realmente conectados no Windows (< 2 ms)
                     let bt_others = if cfg.monitor_other_bt_peripherals {
                         tokio::task::spawn_blocking(list_windows_bt_batteries)
                             .await
@@ -2033,24 +2844,158 @@ pub fn run() {
                         *guard = bt_others.clone();
                     }
 
-                    if cfg.battery_alert_enabled {
-                        // A) Verifica caixas JBL detectadas no BLE / sessão GATT aberta
-                        let active_snap = {
-                            let ag = st.active.lock().await;
-                            ag.as_ref().map(|a| {
-                                (
-                                    a.ble_mac.clone(),
-                                    a.last_info.name.clone(),
-                                    a.last_info.battery,
+                    // Limpa histerese de periféricos BT que desconectaram (para re-alertar quando voltarem)
+                    {
+                        let active_bt_keys: HashSet<String> = bt_others
+                            .iter()
+                            .map(|p| {
+                                format!(
+                                    "bt:{}",
+                                    p.mac
+                                        .as_deref()
+                                        .unwrap_or(&p.name)
+                                        .to_ascii_uppercase()
                                 )
                             })
-                        };
-                        let live_jbl: Vec<DiscoveredSpeaker> = st
-                            .scanner
+                            .collect();
+                        if let Ok(mut alerted) = st.alerted_batteries.lock() {
+                            alerted.retain(|k, _| !k.starts_with("bt:") || active_bt_keys.contains(k));
+                        }
+                    }
+
+                    // Poll leve de bateria real na sessao GATT aberta (a cada 60s, apenas 5 bytes AA 13 02 00 44)
+                    let should_poll_active = st
+                        .last_active_batt_poll
+                        .lock()
+                        .ok()
+                        .and_then(|g| *g)
+                        .map(|t| t.elapsed() >= ACTIVE_BATT_POLL_INTERVAL)
+                        .unwrap_or(true);
+                    if should_poll_active {
+                        if let Ok(mut ag) = st.active.try_lock() {
+                            if let Some(ref mut act) = *ag {
+                                if act.session.is_connected() {
+                                    if let Ok(bat) = act.session.read_battery().await {
+                                        act.last_info.battery = Some(bat);
+                                        st.update_saved_battery(
+                                            &act.ble_mac,
+                                            act.pid,
+                                            None,
+                                            act.last_info.classic_mac.as_deref(),
+                                            bat,
+                                        );
+                                    }
+                                }
+                                if let Ok(mut lp) = st.last_active_batt_poll.lock() {
+                                    *lp = Some(Instant::now());
+                                }
+                            }
+                        }
+                    }
+
+                    // Leitura automatica ultraleve da bateria direta da caixa via BLE GATT (1 caixa/ciclo, a cada 3 min)
+                    // Nunca toca em caixas em grupo ou com BLE ocupado, evitando qualquer engasgo no audio!
+                    let live_jbl: Vec<DiscoveredSpeaker> = st
+                        .scanner
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| s.snapshot(BLE_TTL)))
+                        .unwrap_or_default();
+
+                    let active_snap = {
+                        let ag = st.active.lock().await;
+                        ag.as_ref().map(|a| {
+                            (
+                                a.ble_mac.clone(),
+                                a.pid,
+                                a.last_info.classic_mac.clone(),
+                                a.last_info.name.clone(),
+                                a.last_info.battery,
+                            )
+                        })
+                    };
+
+                    let probe_candidate = live_jbl.iter().find(|sp| {
+                        let live_classic = sp.paired_classic.as_ref().map(|p| p.classic_mac.as_str());
+                        let is_active = active_snap
+                            .as_ref()
+                            .map(|(amac, apid, aclassic, _, _)| {
+                                same_identity(
+                                    *apid,
+                                    compute_crc_from_classic(aclassic.as_deref()),
+                                    aclassic.as_deref(),
+                                    amac,
+                                    sp.adv.pid,
+                                    sp.adv.classic_mac_crc,
+                                    live_classic,
+                                    &sp.ble_mac,
+                                )
+                            })
+                            .unwrap_or(false);
+                        let in_group = matches!(sp.adv.role, DeviceRole::Master | DeviceRole::Slave)
+                            || sp.adv.adv_auracast_active;
+                        if is_active || in_group || !sp.is_ble_connectable {
+                            return false;
+                        }
+                        let ckey = canonical_dismiss_key(
+                            sp.adv.pid,
+                            sp.adv.classic_mac_crc,
+                            live_classic,
+                            &sp.ble_mac,
+                        );
+                        st.last_batt_probe
                             .lock()
                             .ok()
-                            .and_then(|g| g.as_ref().map(|s| s.snapshot(BLE_TTL)))
-                            .unwrap_or_default();
+                            .and_then(|m| m.get(&ckey).copied())
+                            .map(|t| t.elapsed() >= PASSIVE_BATT_PROBE_INTERVAL)
+                            .unwrap_or(true)
+                    }).cloned();
+
+                    if let Some(cand) = probe_candidate {
+                        let live_classic = cand.paired_classic.as_ref().map(|p| p.classic_mac.as_str());
+                        let ckey = canonical_dismiss_key(
+                            cand.adv.pid,
+                            cand.adv.classic_mac_crc,
+                            live_classic,
+                            &cand.ble_mac,
+                        );
+                        if let Ok(mut m) = st.last_batt_probe.lock() {
+                            m.insert(ckey, Instant::now());
+                        }
+                        if let Ok(_no_user_op) = st.active.try_lock() {
+                            drop(_no_user_op);
+                            if let Ok(mut tmp) = JblSpeakerSession::connect(
+                                cand.ble_address,
+                                cand.ble_address_is_random,
+                                Some(cand.adv.pid),
+                            )
+                            .await
+                            {
+                                if let Ok(bat) = tmp.read_battery().await {
+                                    st.update_saved_battery(
+                                        &cand.ble_mac,
+                                        cand.adv.pid,
+                                        cand.adv.classic_mac_crc,
+                                        live_classic,
+                                        bat,
+                                    );
+                                    st.push_log(
+                                        "RX",
+                                        &cand.ble_mac,
+                                        format!(
+                                            "Bateria lida direto da caixa: {}%{}",
+                                            bat.percent,
+                                            if bat.charging { " ⚡" } else { "" }
+                                        ),
+                                    );
+                                }
+                                tmp.close();
+                            }
+                        }
+                    }
+
+                    if cfg.battery_alert_enabled {
+                        // A) Verifica caixas JBL detectadas no BLE / sessão GATT aberta
                         let saved_list = st.saved.lock().map(|g| g.clone()).unwrap_or_default();
 
                         let mut known_jbl_macs: Vec<String> = Vec::new();
@@ -2078,13 +3023,37 @@ pub fn run() {
                                 .or_else(|| sp.paired_classic.as_ref().map(|p| p.name.clone()))
                                 .unwrap_or_else(|| sp.model_name.clone());
 
-                            let (pct, charging) = if let Some((ref amac, _, Some(ab))) = active_snap
+                            let (pct, charging) = if let Some((ref amac, apid, ref aclassic, _, Some(ab))) =
+                                active_snap
                             {
-                                if amac.eq_ignore_ascii_case(&sp.ble_mac) {
+                                if same_identity(
+                                    apid,
+                                    compute_crc_from_classic(aclassic.as_deref()),
+                                    aclassic.as_deref(),
+                                    amac,
+                                    sp.adv.pid,
+                                    sp.adv.classic_mac_crc,
+                                    live_classic,
+                                    &sp.ble_mac,
+                                ) {
                                     (ab.percent, ab.charging)
+                                } else if let Some(s) = saved_match.filter(|s| {
+                                    s.last_battery_percent.is_some()
+                                        && s.last_battery_ts_ms
+                                            .map(|ts| now_epoch_ms().saturating_sub(ts) <= BATT_CACHE_FRESH_MS)
+                                            .unwrap_or(false)
+                                }) {
+                                    (s.last_battery_percent.unwrap(), s.last_charging.unwrap_or(false))
                                 } else {
                                     (coarse_3bit_to_percent(sp.adv.battery_coarse_3bit), false)
                                 }
+                            } else if let Some(s) = saved_match.filter(|s| {
+                                s.last_battery_percent.is_some()
+                                    && s.last_battery_ts_ms
+                                        .map(|ts| now_epoch_ms().saturating_sub(ts) <= BATT_CACHE_FRESH_MS)
+                                        .unwrap_or(false)
+                            }) {
+                                (s.last_battery_percent.unwrap(), s.last_charging.unwrap_or(false))
                             } else {
                                 (coarse_3bit_to_percent(sp.adv.battery_coarse_3bit), false)
                             };
@@ -2107,7 +3076,7 @@ pub fn run() {
                             .await;
                         }
 
-                        // B) Verifica outros periféricos Bluetooth do Windows (fones, headsets, etc.)
+                        // B) Verifica outros periféricos Bluetooth REALMENTE CONECTADOS no Windows (fones, headsets, etc.)
                         for p in &bt_others {
                             if let Some(ref pmac) = p.mac {
                                 if known_jbl_macs.iter().any(|m| m.eq_ignore_ascii_case(pmac)) {
@@ -2174,10 +3143,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_speakers_snapshot,
             connect_speaker,
+            open_speaker_panel,
             refresh_active_speaker,
             disconnect_active_speaker,
             set_feedback_tone,
             set_link_mode,
+            resync_partyboost_speaker,
             set_simple_eq,
             set_5band_eq,
             set_7band_eq,
@@ -2252,6 +3223,11 @@ mod tests {
             last_battery_percent: bat,
             last_charging: Some(false),
             last_firmware: Some("0.7.6.0".to_string()),
+            last_feedback_tone: Some(true),
+            last_simple_eq: None,
+            last_adv_eq: None,
+            last_adv7_eq: None,
+            last_battery_ts_ms: None,
         }
     }
 
@@ -2276,5 +3252,22 @@ mod tests {
             "Buds%20Core%20de%20Arthur"
         );
         assert_eq!(url_encode_query("Caixa #1 & João"), "Caixa%20%231%20%26%20Jo%C3%A3o");
+    }
+
+    #[test]
+    fn group_memory_preserves_state_during_post_command_grace_and_clears_on_off() {
+        let st = AppState::new();
+        let key = "pid:20DC:crc:4DD2";
+        st.record_group_state(key, DeviceRole::Slave, false, true);
+        let m1 = st.fresh_group_memory(key).expect("grupo deve estar ativo");
+        assert_eq!(m1.role, DeviceRole::Slave);
+
+        // Beacon atrasado reportando Normal dentro dos 12s pos-comando nao pode apagar o grupo
+        st.record_group_state(key, DeviceRole::Normal, false, false);
+        assert!(st.fresh_group_memory(key).is_some());
+
+        // Comando explicito OFF limpa imediatamente
+        st.record_group_state(key, DeviceRole::Normal, false, true);
+        assert!(st.fresh_group_memory(key).is_none());
     }
 }
