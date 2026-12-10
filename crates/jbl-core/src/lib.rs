@@ -2,13 +2,17 @@
 
 pub mod ble_adv;
 pub mod catalog;
+pub mod catalog_assets;
 pub mod controller;
 pub mod crc16;
 pub mod protocol;
 pub mod transport;
 
 pub use ble_adv::{AudioChannel, DeviceRole, HarmanAdvData};
-pub use catalog::{lookup_product, EqEngine, ProductSpec, WireProtocol};
+pub use catalog::{
+    color_name, lookup_product, speaker_image_path, EqEngine, EqPresetProfile, ProductSpec,
+    WireProtocol,
+};
 pub use controller::{ControlError, JblSpeakerSession, LinkMode};
 pub use crc16::{crc16_ibm, crc16_mac_u64, format_mac, parse_mac_str};
 pub use protocol::aa::{AaFrame, BatteryReading, SpeakerDevInfo};

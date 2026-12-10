@@ -370,13 +370,15 @@ function renderMultiGroup() {
   document.getElementById("protoPartyBoostBtn").classList.toggle("active", isPB);
   document.getElementById("protoAuracastBtn").classList.toggle("active", !isPB);
   document.getElementById("multiGroupCard").dataset.proto = state.partyProto;
-  document.getElementById("groupSubtitle").textContent = isPB
-    ? "Boombox 3 + Xtreme 4 (Flip 7 oculta)"
-    : "Xtreme 4 + Flip 7 (controle ao vivo pelo PC)";
-
   const compatible = state.speakers.filter((s) =>
     s.online && (isPB ? s.supports_partyboost : s.supports_auracast)
   );
+  const compatLabel = compatible.length === 1
+    ? "1 caixa compatível"
+    : `${compatible.length} caixas compatíveis`;
+  document.getElementById("groupSubtitle").textContent = isPB
+    ? `PartyBoost • ${compatLabel}`
+    : `Auracast • ${compatLabel} (controle ao vivo)`;
   const inGroup = compatible.filter((s) => {
     if (s.role === "Master" || s.role === "Slave") {
       return isPB ? !s.auracast_active : s.auracast_active || !s.supports_partyboost;
@@ -714,10 +716,10 @@ function renderEqCard() {
   eqCard.classList.toggle("readonly-eq", isReadOnly);
 
   if (d.eq_engine === "Simple3Band") {
-    subtitle.textContent = "3 bandas (-2 a +2 dB) • Boombox 3";
+    subtitle.textContent = `3 bandas (-2 a +2 dB) • ${d.model_name}`;
     stateHint.textContent = isReadOnly
       ? (hasSavedEq ? "Último EQ lido (somente leitura)" : "Conecte fora de grupo para ler o EQ")
-      : "Personalizado 3 bandas (AA 6E)";
+      : "Personalizado 3 bandas";
     presetsRow.classList.add("hidden");
     const labels = ["Graves", "Médios", "Agudos"];
     slidersBox.innerHTML = labels.map((lbl, idx) => {
@@ -747,8 +749,8 @@ function renderEqCard() {
       });
     });
   } else if (d.eq_engine === "Advanced5BandBiquad") {
-    subtitle.textContent = "5 bandas (-6 a +6 dB) • Xtreme 4";
-    const profileTxt = state.eqActiveCategory ? `Perfil: ${state.eqActiveCategory}` : "5 bandas (AA 97)";
+    subtitle.textContent = `5 bandas (-6 a +6 dB) • ${d.model_name}`;
+    const profileTxt = state.eqActiveCategory ? `Perfil: ${state.eqActiveCategory}` : "5 bandas";
     stateHint.textContent = isReadOnly
       ? (hasSavedEq ? `${profileTxt} • somente leitura` : "Conecte fora de grupo para ler o EQ")
       : profileTxt;
@@ -789,8 +791,8 @@ function renderEqCard() {
       });
     });
   } else if (d.eq_engine === "Advanced7BandFloat") {
-    subtitle.textContent = "7 bandas paramétricas (-6 a +6 dB) • Flip 7";
-    const profileTxt = state.eqActiveCategory ? `Perfil: ${state.eqActiveCategory}` : "7 bandas (AA 97)";
+    subtitle.textContent = `7 bandas paramétricas (-6 a +6 dB) • ${d.model_name}`;
+    const profileTxt = state.eqActiveCategory ? `Perfil: ${state.eqActiveCategory}` : "7 bandas";
     stateHint.textContent = isReadOnly
       ? (hasSavedEq ? `${profileTxt} • somente leitura` : "Conecte fora de grupo para ler o EQ")
       : profileTxt;

@@ -8,6 +8,8 @@ use std::f64::consts::PI;
 
 pub const XTREME4_PRESETS_JSON: &str = include_str!("../../data/xtreme4_preset_eq.json");
 pub const FLIP7_PRESETS_JSON: &str = include_str!("../../data/flip7_preset_eq.json");
+pub const CHARGE6_PRESETS_JSON: &str = include_str!("../../data/charge6_preset_eq.json");
+pub const TUNER3_PRESETS_JSON: &str = include_str!("../../data/tuner3_preset_eq.json");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EqCategory {
@@ -216,6 +218,25 @@ pub fn load_xtreme4_presets() -> Vec<PresetJsonEntry> {
 
 pub fn load_flip7_presets() -> Vec<PresetJsonEntry> {
     serde_json::from_str(FLIP7_PRESETS_JSON).unwrap_or_default()
+}
+
+pub fn load_charge6_presets() -> Vec<PresetJsonEntry> {
+    serde_json::from_str(CHARGE6_PRESETS_JSON).unwrap_or_default()
+}
+
+pub fn load_tuner3_presets() -> Vec<PresetJsonEntry> {
+    serde_json::from_str(TUNER3_PRESETS_JSON).unwrap_or_default()
+}
+
+pub fn load_presets_for_profile(profile: crate::catalog::EqPresetProfile) -> Vec<PresetJsonEntry> {
+    match profile {
+        crate::catalog::EqPresetProfile::Xtreme4 => load_xtreme4_presets(),
+        crate::catalog::EqPresetProfile::Charge6 => load_charge6_presets(),
+        crate::catalog::EqPresetProfile::Tuner3 => load_tuner3_presets(),
+        crate::catalog::EqPresetProfile::Flip7 | crate::catalog::EqPresetProfile::None => {
+            load_flip7_presets()
+        }
+    }
 }
 
 /// Gera coeficientes IIR Biquad em ponto fixo Q29 (int32 little-endian) identicos a

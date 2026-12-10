@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.2.0-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.2.0" />
+    <img src="https://img.shields.io/badge/Release-v1.3.0-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.3.0" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64" />
@@ -36,7 +36,7 @@ O **Auralis** nasceu de uma frustração real que todo usuário de caixas de som
 
 O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo Bluetooth real direto com o silício das caixas, ter um visual sofisticado de equipamento Hi-Fi e funcionar 100% independente de smartphone, emulador ou servidor intermediário.**
 
-- **Zero simulação / Zero fachada:** cada botão envia pacotes Bluetooth LE GATT reais (`0x0057` + protocolo binário `0xAA`) direto pelo adaptador Bluetooth do Windows.
+- **Zero simulação / Zero fachada:** cada botão envia pacotes Bluetooth LE GATT reais (`0x0057` / `0xAA` e Protocolo 4 `0xFDDF` / `00 DD`) direto pelo adaptador Bluetooth do Windows.
 - **Zero Electron pesado:** binário portátil único de apenas **~9,6 MB** em Rust nativo + WebView2 do próprio sistema.
 - **Zero dependência do celular:** não usa ADB, espelhamento de tela, scrcpy nem ponte via smartphone.
 
@@ -62,9 +62,9 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo
 
 Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
-👉 **[Baixar Auralis v1.2.0 Oficial (`Auralis_Setup_x64.exe`)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.3.0 Oficial (`Auralis_Setup_x64.exe`)](https://github.com/ArthurA32/auralis/releases/latest)**
 
-- **Instalador Oficial Windows (`Auralis_Setup_x64.exe` — ~5,7 MB):**
+- **Instalador Oficial Windows (`Auralis_Setup_x64.exe` — ~4,2 MB):**
   - Instala em `%LOCALAPPDATA%\Auralis` (sem pedir permissão de Administrador / UAC);
   - Opção pronta para **iniciar automaticamente com o Windows minimizado na bandeja**;
   - Cria atalhos no Menu Iniciar e Área de Trabalho com desinstalador limpo;
@@ -83,18 +83,35 @@ Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
 ---
 
-## 🔊 Compatibilidade Validada em Hardware Real
+## 🔊 Compatibilidade — Todas as 25 Caixas JBL PartyBoost & Auracast
 
-Todo o protocolo wire-level do **Auralis** foi validado empiricamente em bancada com caixas físicas reais no Windows:
+O catálogo do **Auralis v1.3.0** inclui todas as **25 caixas portáteis JBL com PartyBoost e/ou Auracast** do ecossistema oficial Harman (com **142 fotos 3D reais em WebP** cobrindo todas as cores de fábrica):
+
+### 1. Validado em Bancada Real (Silício Físico)
 
 | Modelo | PID | Protocolos Suportados | Motor de Equalizador Nativo | Correções & Comportamento Validado |
 | :--- | :---: | :---: | :---: | :--- |
-| **JBL Boombox 3** | `0x206D` | **Somente PartyBoost** | 3 bandas (`-2` a `+2 dB`, `0x6C`/`0x6E`) | **Bug oficial corrigido:** o JSON original da Harman marcava erroneamente Auracast neste modelo; o Auralis bloqueia Auracast no núcleo e na UI. Liga PartyBoost pelo PC em 1 clique; ver aviso abaixo sobre o travamento de BLE do firmware PartyBoost durante áudio em par. |
-| **JBL Xtreme 4** | `0x20DC` | **PartyBoost + Auracast** | 5 bandas (`-6` a `+6 dB`, `0x97`/`0x99`) + Presets Q29 Biquad | Suporte completo aos dois protocolos com exclusão mútua respeitada pelo firmware. No **Auracast**, mantém BLE vivo 100% durante áudio; no **PartyBoost**, exibe o último EQ real salvo caso o firmware JBL feche o BLE durante áudio em par. |
-| **JBL Flip 7** | `0x2107` | **Somente Auracast** | 7 bandas paramétrico float32 BE (`-6` a `+6 dB`, `0x97`/`0x99`) | **Deduplicação de MAC BLE rotativo + Auracast 100% ao vivo:** identificada por `(PID, CRC-16/IBM)` sem duplicar cards. Mesmo tocando áudio em grupo Auracast com a Xtreme 4, mantém túnel BLE vivo para bateria real, EQ e desligamento pelo PC. |
+| **JBL Boombox 3** | `0x206D` | **Somente PartyBoost** (`0xAA`) | 3 bandas (`-2` a `+2 dB`, `0x6C`/`0x6E`) | **Bug oficial corrigido:** o JSON original da Harman marcava erroneamente Auracast neste modelo; o Auralis bloqueia Auracast no núcleo e na UI. Liga PartyBoost pelo PC em 1 clique; ver aviso abaixo sobre o travamento de BLE do firmware PartyBoost durante áudio em par. |
+| **JBL Xtreme 4** | `0x20DC` | **PartyBoost + Auracast** (`0xAA`) | 5 bandas (`-6` a `+6 dB`, `0x97`/`0x99`) + Presets Q29 Biquad | Suporte completo aos dois protocolos com exclusão mútua respeitada pelo firmware. No **Auracast**, mantém BLE vivo 100% durante áudio; no **PartyBoost**, exibe o último EQ real salvo caso o firmware JBL feche o BLE durante áudio em par. |
+| **JBL Flip 7** | `0x2107` | **Somente Auracast** (`0xAA`) | 7 bandas paramétrico float32 BE (`-6` a `+6 dB`, `0x97`/`0x99`) | **Deduplicação de MAC BLE rotativo + Auracast 100% ao vivo:** identificada por `(PID, CRC-16/IBM)` sem duplicar cards. Mesmo tocando áudio em grupo Auracast com a Xtreme 4, mantém túnel BLE vivo para bateria real, EQ e desligamento pelo PC. |
 
-> **Outros modelos JBL compatíveis (mesma família protocolo `0x0057` / `0xAA`):** **Charge 5**, **Flip 6**, **Pulse 5** (PartyBoost + EQ 3 bandas), **Go 4**, **Clip 5** (Auracast + EQ 5 bandas) e **Charge 6** (Auracast + EQ 7 bandas) já estão cadastrados no catálogo e funcionam diretamente; modelos PartyBoost mais antigos (**Boombox 2**, **Xtreme 3**, **Flip 5**) são detectados pelo scanner BLE com bateria e PartyBoost básicos.  
-> **Nota sobre a geração Protocolo 4 (2025/2026+):** caixas que migraram para o novo protocolo binário `00 DD` / `0xFDDF` (como **Boombox 4** e futura **Xtreme 5**) ainda **não** possuem suporte completo de controle nesta versão — suporte planejado para releases futuras.
+### 2. Família Clássica Protocolo `0x0057` / `0xAA` (14 Modelos Adicionais — Spec Oficial)
+
+| Categoria | Modelos e PIDs Oficiais | Equalizador |
+| :--- | :--- | :--- |
+| **PartyBoost (sem EQ)** | **JBL Flip 5** (`0x1F31`), **JBL Pulse 4** (`0x1F56`) | — (Bateria, PartyBoost, Sons de aviso) |
+| **PartyBoost + EQ 3 bandas** | **JBL Boombox 2** (`0x1F53`), **JBL Xtreme 3** (`0x202F`), **JBL Charge 5** (`0x2040`), **JBL Flip 6** (`0x204F`), **JBL Pulse 5** (`0x2050`) | 3 bandas (`-2` a `+2 dB`) |
+| **Auracast + EQ 5 bandas** | **JBL Go 4** (`0x20E4` / `0x210A`), **JBL Go 4 DUO L/R** (`0x215C` / `0x2181`), **JBL Clip 5** (`0x20F5`) | 5 bandas + Presets Q29 Biquad |
+| **Auracast + EQ 7 bandas** | **JBL Charge 6** (`0x20E3`), **JBL Tuner 3** (`0x214C`) | 7 bandas paramétrico + Presets oficiais |
+
+### 3. Geração 2025/2026+ — Protocolo 4 (`00 DD` + Service Data `0xFDDF` Format 6) *(Experimental)*
+
+> **Transparência técnica:** o motor do **Protocolo 4 (`00 DD` / `0xFDDF`)** foi implementado de forma 100% isolada do motor `0xAA` seguindo byte a byte a especificação oficial do SDK Harman (coberto por golden vectors e testes automatizados de remontagem multi-pacote, Auracast `0x2004`, bateria, sons de aviso `0x0C40` e ambos os formatos de EQ 7 bandas). Como ainda não passou por teste em hardware físico da linha 2025/2026+, está marcado como **experimental** — relatos de usuários com essas caixas são bem-vindos!
+
+| Linha Protocolo 4 (Auracast-only) | Modelos e PIDs Oficiais | Motor de EQ 7 Bandas P4 |
+| :--- | :--- | :--- |
+| **Linha Flagship / Padrão** | **JBL Boombox 4** (`0x214E`), **JBL Xtreme 5** (`0x2169`), **JBL Pulse 6** (`0x218B`), **JBL Clip 6** (`0x21A2`) | `EQInfo (0x0E02)` float32 BE |
+| **Linha Compacta / Essential** | **JBL Grip** (`0x2132`), **JBL Go 5** (`0x2168`), **JBL Charge Essential 3 SE** (`0x218A`), **JBL Flip Essential 3 SE** (`0x2185`) | `SetEQ (0x0E7F)` / `CustomEQData (0x0E7E)` |
 
 ---
 
@@ -124,7 +141,7 @@ Realizamos uma bateria completa de testes wire-level em bancada com **Boombox 3,
 ### 1. 🔄 Auto-Updater Nativo via GitHub Releases (Padrão Arduino Turbo IDE)
 - **Controle de versão unificado (`version.json`):** regra do odômetro decimal de 3 casas + número de Build sequencial sincronizado com `Cargo.toml` e `tauri.conf.json`.
 - **Verificação silenciosa e imune a HTTP 403:** consulta `api.github.com/repos/ArthurA32/auralis/releases/latest` com fallback automático via redirect direto (`github.com/.../releases/latest` → `302`) para nunca sofrer rate-limit em redes CGNAT.
-- **Download do instalador comprimido (`Auralis_Setup_x64.exe`, ~5,7 MB):** streaming em `%TEMP%` com barra de progresso em tempo real (MB + %) e **validação criptográfica SHA-256**.
+- **Download do instalador comprimido (`Auralis_Setup_x64.exe`, ~4,2 MB):** streaming em `%TEMP%` com barra de progresso em tempo real (MB + %) e **validação criptográfica SHA-256**.
 - **Upgrade silencioso em 1 clique (`/UPDATE /AUTO_RESTART`):** ao clicar em *Instalar e Reiniciar Agora*, fecha o Bluetooth com segurança, pula todas as telas do wizard NSIS, atualiza os arquivos + versão no Painel de Controle do Windows **sem nenhuma janela preta de CMD** e reabre o Auralis atualizado automaticamente.
 
 ### 2. 🎛️ Equalizador Multi-Motor com Curva de Resposta SVG

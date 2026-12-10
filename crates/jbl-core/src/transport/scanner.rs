@@ -1,7 +1,10 @@
 //! Scanner BLE continuo usando WinRT nativo (`BluetoothLEAdvertisementWatcher`)
 //! + correlacao com dispositivos pareados no Windows Classic via CRC-16/IBM.
 
-use crate::ble_adv::{parse_harman_mfg_0057, HarmanAdvData, HARMAN_COMPANY_ID};
+use crate::ble_adv::{
+    parse_harman_mfg_0057, parse_harman_service_data_fddf, HarmanAdvData,
+    BLE_AD_TYPE_SERVICE_DATA_16, HARMAN_COMPANY_ID, HARMAN_SERVICE_DATA_P4,
+};
 use crate::catalog::{color_name, lookup_product};
 use crate::crc16::{crc16_mac_u64, format_mac};
 use serde::{Deserialize, Serialize};
@@ -10,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use windows::Devices::Bluetooth::Advertisement::{
-    BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementType,
-    BluetoothLEAdvertisementWatcher, BluetoothLEScanningMode,
+    BluetoothLEAdvertisement, BluetoothLEAdvertisementReceivedEventArgs,
+    BluetoothLEAdvertisementType, BluetoothLEAdvertisementWatcher, BluetoothLEScanningMode,
 };
 use windows::Devices::Bluetooth::{BluetoothAddressType, BluetoothConnectionStatus, BluetoothDevice};
 use windows::Devices::Enumeration::DeviceInformation;
@@ -184,6 +187,69 @@ fn matches_query(s: &DiscoveredSpeaker, q_lower: &str, target_mac: Option<u64>) 
             .unwrap_or(false)
 }
 
+/// Extrai anuncio Harman de um pacote BLE recebido pelo Windows:
+/// 1) Prioridade para Manufacturer Data `0x0057` (Format 2/4 — todas as caixas Vimicro `0xAA`).
+/// 2) Fallback para Service Data `0xFDDF` (Format 6 — geracao 2025/2026+ Protocolo 4).
+fn extract_harman_adv(adv: &BluetoothLEAdvertisement) -> Option<HarmanAdvData> {
+    if let Ok(mfgs) = adv.ManufacturerData() {
+        if let Ok(count) = mfgs.Size() {
+            for i in 0..count {
+                if let Ok(item) = mfgs.GetAt(i) {
+                    if item.CompanyId().ok() == Some(HARMAN_COMPANY_ID) {
+                        if let Ok(buf) = item.Data() {
+                            if let Ok(len) = buf.Length() {
+                                if len > 0 {
+                                    if let Ok(reader) = DataReader::FromBuffer(&buf) {
+                                        let mut bytes = vec![0u8; len as usize];
+                                        if reader.ReadBytes(&mut bytes).is_ok() {
+                                            if let Some(parsed) = parse_harman_mfg_0057(&bytes) {
+                                                return Some(parsed);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(sections) = adv.DataSections() {
+        if let Ok(count) = sections.Size() {
+            let uuid_le = HARMAN_SERVICE_DATA_P4.to_le_bytes();
+            for i in 0..count {
+                if let Ok(sec) = sections.GetAt(i) {
+                    if sec.DataType().ok() == Some(BLE_AD_TYPE_SERVICE_DATA_16) {
+                        if let Ok(buf) = sec.Data() {
+                            if let Ok(len) = buf.Length() {
+                                if len >= 6 {
+                                    if let Ok(reader) = DataReader::FromBuffer(&buf) {
+                                        let mut bytes = vec![0u8; len as usize];
+                                        if reader.ReadBytes(&mut bytes).is_ok()
+                                            && bytes[0] == uuid_le[0]
+                                            && bytes[1] == uuid_le[1]
+                                        {
+                                            if let Some(parsed) =
+                                                parse_harman_service_data_fddf(&bytes[2..])
+                                            {
+                                                return Some(parsed);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
 fn scan_jbl_speakers_blocking(
     duration: Duration,
     early_stop_query: Option<String>,
@@ -213,26 +279,7 @@ fn scan_jbl_speakers_blocking(
             return Ok(());
         };
         let adv = args.Advertisement()?;
-        let mfgs = adv.ManufacturerData()?;
-        let count = mfgs.Size()?;
-        let mut parsed_adv: Option<HarmanAdvData> = None;
-
-        for i in 0..count {
-            let item = mfgs.GetAt(i)?;
-            if item.CompanyId()? == HARMAN_COMPANY_ID {
-                let buf = item.Data()?;
-                let len = buf.Length()? as usize;
-                if len > 0 {
-                    let reader = DataReader::FromBuffer(&buf)?;
-                    let mut bytes = vec![0u8; len];
-                    reader.ReadBytes(&mut bytes)?;
-                    parsed_adv = parse_harman_mfg_0057(&bytes);
-                    break;
-                }
-            }
-        }
-
-        let Some(harman) = parsed_adv else {
+        let Some(harman) = extract_harman_adv(&adv) else {
             return Ok(());
         };
 
@@ -263,6 +310,8 @@ fn scan_jbl_speakers_blocking(
         // Isolamento rigoroso de protocolo baseado no catalogo corrigido (Boombox 3 NUNCA Auracast!)
         let (supports_partyboost, supports_auracast) = if let Some(s) = spec {
             (s.supports_partyboost, s.supports_auracast)
+        } else if harman.is_format6_fddf {
+            (false, true)
         } else {
             (true, harman.adv_auracast_supported)
         };
@@ -402,25 +451,7 @@ impl ContinuousBleScanner {
                 return Ok(());
             };
             let adv = args.Advertisement()?;
-            let mfgs = adv.ManufacturerData()?;
-            let mut parsed_adv: Option<HarmanAdvData> = None;
-
-            for i in 0..mfgs.Size()? {
-                let item = mfgs.GetAt(i)?;
-                if item.CompanyId()? == HARMAN_COMPANY_ID {
-                    let buf = item.Data()?;
-                    let len = buf.Length()? as usize;
-                    if len > 0 {
-                        let reader = DataReader::FromBuffer(&buf)?;
-                        let mut bytes = vec![0u8; len];
-                        reader.ReadBytes(&mut bytes)?;
-                        parsed_adv = parse_harman_mfg_0057(&bytes);
-                        break;
-                    }
-                }
-            }
-
-            let Some(harman) = parsed_adv else {
+            let Some(harman) = extract_harman_adv(&adv) else {
                 return Ok(());
             };
 
@@ -449,6 +480,8 @@ impl ContinuousBleScanner {
                 .unwrap_or_else(|| format!("pid_{:04x}", harman.pid));
             let (supports_partyboost, supports_auracast) = if let Some(s) = spec {
                 (s.supports_partyboost, s.supports_auracast)
+            } else if harman.is_format6_fddf {
+                (false, true)
             } else {
                 (true, harman.adv_auracast_supported)
             };
@@ -590,6 +623,8 @@ mod tests {
                 harman_connectable: true,
                 channel: AudioChannel::Unknown,
                 battery_coarse_3bit: 7,
+                exact_battery_percent: None,
+                exact_charging: None,
                 role: DeviceRole::Normal,
                 host_name_crc: 0,
                 classic_mac_crc: Some(0x8F4A),
@@ -598,6 +633,7 @@ mod tests {
                 allow_party: true,
                 streaming: false,
                 stereo_group_id: None,
+                is_format6_fddf: false,
                 raw_hex: String::new(),
             },
             paired_classic: None,

@@ -880,8 +880,12 @@ impl AppState {
             };
             let eff_ac = raw_ac || group_mem.as_ref().map(|g| g.auracast_active).unwrap_or(false);
 
-            // Evita exibir bateria antiga congelada de dias atras quando o beacon BLE mostra outro patamar
-            let coarse_pct = coarse_3bit_to_percent(sp.adv.battery_coarse_3bit);
+            // Evita exibir bateria antiga congelada de dias atras quando o beacon BLE mostra outro patamar.
+            // No Protocolo 4 (Format 6 0xFDDF bit 10), o proprio beacon ja traz bateria exata (0..100%) e charging!
+            let coarse_pct = sp
+                .adv
+                .exact_battery_percent
+                .unwrap_or_else(|| coarse_3bit_to_percent(sp.adv.battery_coarse_3bit));
             let saved_batt_fresh = saved_match.and_then(|s| {
                 let pct = s.last_battery_percent?;
                 let age_ok = s
@@ -940,9 +944,11 @@ impl AppState {
                 eq_engine: spec.map(|s| s.eq_engine).unwrap_or(EqEngine::None),
                 battery_percent: active_batt
                     .map(|b| b.percent)
+                    .or(sp.adv.exact_battery_percent)
                     .or_else(|| saved_batt_fresh.map(|(p, _)| p)),
                 battery_charging: active_batt
                     .map(|b| b.charging)
+                    .or(sp.adv.exact_charging)
                     .or_else(|| saved_batt_fresh.and_then(|(_, c)| c)),
                 battery_coarse_3bit: Some(sp.adv.battery_coarse_3bit),
                 firmware: saved_match.and_then(|s| s.last_firmware.clone()),
@@ -1116,25 +1122,7 @@ fn coarse_3bit_to_percent(b3: u8) -> u8 {
 }
 
 fn resolve_speaker_image(slug: &str, mid: u8) -> String {
-    match (slug, mid) {
-        ("boombox3", 0x08) => "assets/speakers/boombox3/08_camo.png".to_string(),
-        ("boombox3", _) => "assets/speakers/boombox3/00_black.png".to_string(),
-        ("xtreme4", 0x03) => "assets/speakers/xtreme4/03_blue.png".to_string(),
-        ("xtreme4", 0x08 | 0x13) => "assets/speakers/xtreme4/13_camo.png".to_string(),
-        ("xtreme4", 0x12) => "assets/speakers/xtreme4/12_tml.png".to_string(),
-        ("xtreme4", _) => "assets/speakers/xtreme4/01_black.png".to_string(),
-        ("flip7", 0x02) => "assets/speakers/flip7/02_red.png".to_string(),
-        ("flip7", 0x03) => "assets/speakers/flip7/03_blue.png".to_string(),
-        ("flip7", 0x04) => "assets/speakers/flip7/04_white.png".to_string(),
-        ("flip7", 0x08) => "assets/speakers/flip7/08_sand.png".to_string(),
-        ("flip7", 0x10) => "assets/speakers/flip7/10_pink.png".to_string(),
-        ("flip7", 0x12) => "assets/speakers/flip7/12_tomorrowland.png".to_string(),
-        ("flip7", 0x13) => "assets/speakers/flip7/13_camo.png".to_string(),
-        ("flip7", 0x14) => "assets/speakers/flip7/14_purple.png".to_string(),
-        ("flip7", 0x18) => "assets/speakers/flip7/18_turquoise.png".to_string(),
-        ("flip7", _) => "assets/speakers/flip7/01_black.png".to_string(),
-        _ => "assets/speakers/generic.svg".to_string(),
-    }
+    jbl_core::speaker_image_path(slug, mid).to_string()
 }
 
 fn format_frames_hex(frames: &[AaFrame]) -> String {
@@ -3364,7 +3352,7 @@ pub fn run() {
                         st.push_log(
                             "INFO",
                             "BLE",
-                            "Scanner BLE continuo (0x0057, TTL 180s) iniciado no adaptador Windows",
+                            "Scanner BLE continuo (0x0057 + 0xFDDF, TTL 180s) iniciado no adaptador Windows",
                         );
                         info!("Scanner BLE continuo iniciado");
                         if handle_bg.get_webview_window("main").is_some() {
@@ -3558,6 +3546,8 @@ pub fn run() {
 
                             let (pct, charging) = if let Some(ab) = live_open_batt {
                                 (ab.percent, ab.charging)
+                            } else if let Some(exact) = sp.adv.exact_battery_percent {
+                                (exact, sp.adv.exact_charging.unwrap_or(false))
                             } else if let Some(s) = saved_match.filter(|s| {
                                 s.last_battery_percent.is_some()
                                     && s.last_battery_ts_ms
@@ -3729,7 +3719,7 @@ mod tests {
             model_name: "JBL Flip 7".to_string(),
             slug: "flip7".to_string(),
             color: "Black".to_string(),
-            image_path: "assets/speakers/flip7/01_black.png".to_string(),
+            image_path: resolve_speaker_image("flip7", 0x01),
             supports_partyboost: false,
             supports_auracast: true,
             eq_engine: EqEngine::Advanced7BandFloat,
@@ -3797,7 +3787,7 @@ mod tests {
             model_name: "JBL Xtreme 4".to_string(),
             slug: "xtreme4".to_string(),
             color: "Black".to_string(),
-            image_path: "assets/speakers/xtreme4/01_black.png".to_string(),
+            image_path: resolve_speaker_image("xtreme4", 0x01),
             rssi_dbm: -55,
             online: true,
             is_ble_connectable: true, // mesmo se 1 beacon ainda marcar connectable em grupo

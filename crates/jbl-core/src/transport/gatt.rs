@@ -8,6 +8,7 @@
 //!   para nunca vazar conexao BLE nem causar engasgos no audio A2DP do Windows.
 
 use crate::protocol::aa::{AaFrame, FrameReassembler};
+use crate::protocol::p4::{P4Message, P4Reassembler};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -465,6 +466,48 @@ impl JblGattConnection {
         }
 
         Ok(frames)
+    }
+
+    /// Envia 1 ou mais pacotes Protocolo 4 (`00 DD`) e coleta todas as mensagens P4 remontadas
+    /// dentro da janela de tempo. Totalmente isolado do fluxo `0xAA` (`exchange`).
+    pub async fn exchange_p4(
+        &mut self,
+        tx_packets: &[Vec<u8>],
+        max_wait: Duration,
+        idle_gap: Duration,
+    ) -> Result<Vec<P4Message>, GattError> {
+        self.drain_rx();
+        for (idx, pkt) in tx_packets.iter().enumerate() {
+            self.write_raw(pkt).await?;
+            if idx + 1 < tx_packets.len() {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        }
+
+        let mut reasm = P4Reassembler::default();
+        let mut messages = Vec::new();
+        let hard_deadline = Instant::now() + max_wait;
+        let mut current_deadline = hard_deadline;
+
+        loop {
+            let now = Instant::now();
+            if now >= current_deadline {
+                break;
+            }
+            let wait = current_deadline.saturating_duration_since(now);
+            match tokio::time::timeout(wait, self.rx_channel.recv()).await {
+                Ok(Some(chunk)) => {
+                    let parsed = reasm.push(&chunk);
+                    messages.extend(parsed);
+                    let next = Instant::now() + idle_gap;
+                    current_deadline = next.min(hard_deadline);
+                }
+                Ok(None) => break,
+                Err(_) => break,
+            }
+        }
+
+        Ok(messages)
     }
 
     /// Fecha explicitamente CCCD, servico GATT e BluetoothLEDevice.
