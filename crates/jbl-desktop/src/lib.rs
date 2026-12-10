@@ -1957,18 +1957,21 @@ async fn set_feedback_tone(
 }
 
 fn extract_role_from_frames(frames: &[AaFrame], fallback_mode: LinkMode) -> DeviceRole {
+    // Prioridade 1: frame oficial CMD_ROLE_INFO (0x16: 0=Normal, 1=Master, 2=Slave).
+    // Nunca deixar 0x6B (CMD_RET_LINK_MODE: 0=Off, 1=PartyBoost, 2=Auracast) sobrescrever um 0x16 real!
     for f in frames.iter().rev() {
         if f.cmd == 0x16 && !f.payload.is_empty() {
             return DeviceRole::from_byte(f.payload[0]);
         }
+    }
+    // Prioridade 2: se não veio nenhum 0x16, usa 0x6B apenas para distinguir Off vs ativo
+    for f in frames.iter().rev() {
         if f.cmd == 0x6B && !f.payload.is_empty() {
             return match f.payload[0] {
                 0 => DeviceRole::Normal,
-                1 => DeviceRole::Master,
-                2 => DeviceRole::Slave,
                 _ => match fallback_mode {
                     LinkMode::Off => DeviceRole::Normal,
-                    _ => DeviceRole::Master,
+                    LinkMode::PartyBoost | LinkMode::Auracast => DeviceRole::Master,
                 },
             };
         }
@@ -3928,6 +3931,27 @@ mod tests {
         }];
         assert_eq!(
             extract_role_from_frames(&slave_frames, LinkMode::PartyBoost),
+            DeviceRole::Slave
+        );
+
+        // Regressao real da Xtreme 4: 0x16 (Slave=0x02) seguido de 0x6B (PartyBoost=0x01)
+        // NAO pode confundir 0x6B=0x01 (LinkMode) com Master!
+        let mixed_frames = vec![
+            AaFrame {
+                cmd: 0x16,
+                payload: vec![0x02],
+                raw: vec![0xAA, 0x16, 0x01, 0x02],
+                complete: true,
+            },
+            AaFrame {
+                cmd: 0x6B,
+                payload: vec![0x01],
+                raw: vec![0xAA, 0x6B, 0x01, 0x01],
+                complete: true,
+            },
+        ];
+        assert_eq!(
+            extract_role_from_frames(&mixed_frames, LinkMode::PartyBoost),
             DeviceRole::Slave
         );
 

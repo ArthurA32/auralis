@@ -30,8 +30,8 @@ const state = {
   eqDraft5: [0, 0, 0, 0, 0],
   eqDraft7: [0, 0, 0, 0, 0, 0, 0],
   eqActiveCategory: null,
-  appVersion: "1.1.6",
-  appBuild: 8,
+  appVersion: "1.1.7",
+  appBuild: 9,
   updateInfo: null,
   updateDownloading: false,
   updateReady: false,
@@ -598,7 +598,7 @@ function renderPartyTogether() {
         <div class="nearby-item">
           <img src="${sp.image_path}" alt="${escapeHtml(sp.model_name)}" />
           <div class="nearby-info">
-            <div class="nearby-name">${escapeHtml(sp.display_name)}</div>
+            <div class="nearby-name" title="${escapeHtml(sp.display_name)}">${escapeHtml(sp.display_name)}</div>
             <div class="nearby-sub">${escapeHtml(sp.model_name)} • ${bat.label}${sp.rssi_dbm > -99 ? ` • ${sp.rssi_dbm} dBm` : ""}</div>
           </div>
           <div class="nearby-actions">

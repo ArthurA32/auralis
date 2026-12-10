@@ -1,15 +1,13 @@
 {
   "x64": {
-    "version": "1.1.6",
-    "build": 8,
+    "version": "1.1.7",
+    "build": 9,
     "target": "Windows x64 Nativo",
     "releaseDate": "2026-12-10",
     "changelog": [
-      "Novo motor BLE multi-sessão simultânea (HashMap por identidade canônica): mantém túneis abertos ao mesmo tempo para Boombox 3, Xtreme 4 e Flip 7 sem fechar uma caixa para controlar outra",
-      "Auracast 100% ao vivo validado em bancada (Xtreme 4 + Flip 7 com áudio tocando): bateria real, EQ de 5 e 7 bandas e ligar/desligar grupo completo 100% via software no PC",
-      "Novos comandos em 1 clique no Multi-Caixas: Conectar Grupo Completo (abre túneis simultâneos + disparo sequencial com 600ms que evita conflito Master+Master e cliques extras) e Desligar Grupo Completo (ordem Slave -> Master)",
-      "Detecção nativa de RO_E_CLOSED (HRESULT 0x80000013) em gatt.rs: limpa handles encerrados pelo firmware PartyBoost da JBL sem derrubar as caixas da aba Multi-Caixas e exibe aviso transparente (sem erro técnico bruto)",
-      "Poller de bateria de 90s atualizado para também ler bateria real ao vivo durante grupos Auracast, preservando isolamento total em PartyBoost e filtro DEVPKEY_Device_IsConnected para periféricos Windows"
+      "Correção visual no card 'Caixas próximas compatíveis' (Multi-Caixas): eliminada a coluna espremida que quebrava o texto em linhas verticais e desalinhava os botões Reiniciar/Desligar — agora ocupa a largura confortável com nome completo, sublinha limpa e ações alinhadas em 1 linha horizontal",
+      "Ajuste preventivo de largura/quebra em badges, nós do radar e notificações toast mantendo intacta a paleta Grafite & Champanhe Dourado",
+      "Correção no parser de papel de grupo (extract_role_from_frames): prioriza sempre o frame oficial 0x16 (CMD_ROLE_INFO) antes do 0x6B (CMD_RET_LINK_MODE), evitando confundir resposta de modo PartyBoost/Auracast com Master/Slave"
     ]
   }
 }
