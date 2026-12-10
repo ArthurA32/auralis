@@ -26,6 +26,38 @@
   <img src="docs/screenshots/00_auralis_v140_showcase.png" alt="Auralis v1.4.0 — Painel Compacto Dock OLED, Multi-Caixas Auracast, Equalizador 7 Bandas e Audio Sync WASAPI" width="100%" />
 </p>
 
+<p align="center">
+  <a href="https://github.com/ArthurA32/auralis/releases/latest">
+    <img src="https://img.shields.io/badge/⬇️_BAIXAR_AURALIS_v1.4.0_(UNIVERSAL_x64_+_ARM64_•_8,18_MB)-DFC08E?style=for-the-badge&logo=windows&logoColor=08090B" alt="Baixar Auralis v1.4.0 Universal" />
+  </a>
+</p>
+
+---
+
+## ⚡ Resumo Rápido — O que a JBL não fez (e o Auralis resolve)
+
+Todo dono de caixas JBL de modelos novos e antigos passa pelo mesmo perrengue: uma das maiores empresas de áudio do mundo **não entrega um aplicativo decente para PC** e ainda **quebrou a compatibilidade entre gerações** (PartyBoost vs. Auracast), deixando você dependente dela para tudo. Foi exatamente por isso que o **Auralis** foi criado:
+
+| ❌ O que a JBL não fez | ✅ O que o Auralis entrega no Windows |
+| :--- | :--- |
+| **Nenhum app oficial para Windows** (nem *JBL Portable*, nem *JBL One* — você fica preso ao celular para tudo). | **Controle Bluetooth LE real direto no PC (x64 & ARM64):** equalizador nativo, bateria exata, PartyBoost, Auracast, sons de aviso e alerta de bateria na bandeja (`~6 MB` RAM). |
+| **PartyBoost e Auracast NÃO conectam entre si** (quem tem uma caixa mais antiga e uma nova não consegue tocar as duas juntas). | **`Audio Sync` integrado:** sincroniza **caixas de gerações e protocolos diferentes tocando juntas ao mesmo tempo** (ex.: **Boombox 3** + par **Auracast Xtreme 4 & Flip 7** = **3 caixas juntas!**). |
+| **Sem ajuste de atraso entre caixas Bluetooth** (mesmo tentando improvisar no Windows, fica fora de sincronia e com eco). | **Ajuste fino de atraso ou avanço (`1 ms`):** se uma caixa ficar atrasada ou adiantada, você alinha o tempo em tempo real sem estalos — até ficar 100% em fase. |
+| **Apps pesados ou bagunçados** que misturam caixas de vizinhos e exigem escolher instaladores separados. | **Painel compacto OLED leve**, **filtro anti-vizinhos** (só adiciona caixas conectadas no Bluetooth do seu PC) e **1 único Instalador Universal (`8,18 MB`)** que detecta sozinho **x64** ou **ARM64**. |
+
+---
+
+## 🎚️ Mini Tutorial — Como sincronizar caixas diferentes no `Audio Sync` (PartyBoost + Auracast juntas!)
+
+Quer tocar uma caixa antiga (**PartyBoost**, ex.: Boombox 3 / Charge 5 / Flip 6) junto com uma caixa nova (**Auracast**, ex.: Flip 7 / Charge 6 / Xtreme 4)? É só fazer em 4 passos:
+
+1. **Conecte no Bluetooth do Windows:** conecte as duas caixas no Bluetooth do computador *(dica: se tiver 3 caixas, ex. Boombox 3 + Xtreme 4 + Flip 7, conecte a Boombox 3 e a Xtreme 4 no PC e ligue o **Auracast** entre a Xtreme 4 e a Flip 7 na aba `Caixas & BLE`)*.
+2. **Abra a aba `Audio Sync` no topo do Auralis:** escolha a **Entrada de Áudio** do PC *(ou clique em **Ativar Ponte Virtual** se usar FxSound)* e selecione suas duas saídas em **Saída A** e **Saída B**.
+3. **Clique em `▶ Iniciar Roteamento`:** o som do computador já começa a sair nas duas saídas (ou nas 3 caixas!) simultaneamente, com controle de volume individual sincronizado com os botões `+ / -` físicos de cada caixa.
+4. **Regule atraso ou avanço se der eco:** uma caixa ficou um pouco **atrasada** ou **adiantada**? Arraste o slider do **Equalizador de Delay** *(ou use os botões `-10 / -1 / +1 / +10 ms` e as setas `← / →`)* — você pode ligar o **Pulso de Sincronia (Metrônomo)** para alinhar de ouvido em segundos. Achou o ponto perfeito? Salve como **Preset** e pronto!
+
+> 👇 *Quer conhecer todos os detalhes técnicos, a lista das 25 caixas suportadas, fotos das telas e a engenharia por trás do projeto? Continue lendo o relatório completo abaixo.*
+
 ---
 
 ## 🆕 Novidades da Versão v1.4.0 (Build #12)
