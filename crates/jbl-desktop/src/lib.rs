@@ -3177,11 +3177,11 @@ fn open_or_focus_main_window(app: &AppHandle) {
 
     match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Auralis")
-        .inner_size(1160.0, 760.0)
-        .min_inner_size(940.0, 640.0)
+        .inner_size(472.0, 740.0)
+        .min_inner_size(420.0, 580.0)
         .resizable(true)
         .center()
-        .background_color(tauri::window::Color(0x10, 0x11, 0x13, 0xFF))
+        .background_color(tauri::window::Color(0x08, 0x09, 0x0B, 0xFF))
         .build()
     {
         Ok(win) => {

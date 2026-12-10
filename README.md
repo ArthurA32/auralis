@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.7-D4AF7A?style=for-the-badge&logo=github&logoColor=111214" alt="Release v1.1.7" />
+    <img src="https://img.shields.io/badge/Release-v1.2.0-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.2.0" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64" />
@@ -62,7 +62,7 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente, falar o protocolo
 
 Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
-👉 **[Baixar Auralis v1.1.7 Oficial (`Auralis_Setup_x64.exe`)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.2.0 Oficial (`Auralis_Setup_x64.exe`)](https://github.com/ArthurA32/auralis/releases/latest)**
 
 - **Instalador Oficial Windows (`Auralis_Setup_x64.exe` — ~5,7 MB):**
   - Instala em `%LOCALAPPDATA%\Auralis` (sem pedir permissão de Administrador / UAC);
@@ -74,12 +74,12 @@ Baixe a versão oficial mais recente diretamente pelas Releases do GitHub:
 
 ---
 
-## ⚡ Primeiro Uso: Guia Rápido
+## ⚡ Primeiro Uso: Guia Rápido (Novo Painel Compacto Dock)
 
-1. **Abra o `Auralis.exe`:** o scanner Bluetooth LE (`0x0057`) inicia automaticamente em segundo plano.
-2. **Ligue suas caixas por perto:** elas aparecem automaticamente em **Minhas Caixas** — inclusive caixas que **nem estão pareadas no áudio do Windows** (como a Flip 7).
-3. **Clique em *Conectar Controle*:** uma sessão BLE GATT persistente é aberta sem derrubar o áudio A2DP que estiver tocando no PC, carregando bateria exata, firmware, sons de aviso e o equalizador nativo do modelo.
-4. **Use a aba *Multi-Caixas*:** alterne entre **PartyBoost** e **Auracast** no topo para ligar/desligar grupos diretamente do computador.
+1. **Abra o `Auralis`:** ele abre em uma janela compacta estilo **Dock (`472 × 740`)** com acabamento **Obsidiana OLED** — pensada para ficar no canto do monitor sem ocupar a tela inteira à toa.
+2. **Deck rápido no topo:** suas caixas aparecem automaticamente via scanner BLE (`0x0057`), mesmo que nem estejam pareadas no áudio do Windows (como a Flip 7). Clique em qualquer uma para abrir controle, bateria exata, sons de aviso e equalizador na mesma tela.
+3. **Bloco *Multi-Caixas* integrado:** alterne entre **PartyBoost** e **Auracast** e conecte/desligue o grupo inteiro com **1 clique** sem precisar trocar de aba.
+4. **Feche para a bandeja:** ao fechar a janela, o Auralis libera o WebView2 e fica monitorando a bateria de caixas e fones Bluetooth em segundo plano usando ~6 MB de RAM.
 
 ---
 
@@ -93,7 +93,8 @@ Todo o protocolo wire-level do **Auralis** foi validado empiricamente em bancada
 | **JBL Xtreme 4** | `0x20DC` | **PartyBoost + Auracast** | 5 bandas (`-6` a `+6 dB`, `0x97`/`0x99`) + Presets Q29 Biquad | Suporte completo aos dois protocolos com exclusão mútua respeitada pelo firmware. No **Auracast**, mantém BLE vivo 100% durante áudio; no **PartyBoost**, exibe o último EQ real salvo caso o firmware JBL feche o BLE durante áudio em par. |
 | **JBL Flip 7** | `0x2107` | **Somente Auracast** | 7 bandas paramétrico float32 BE (`-6` a `+6 dB`, `0x97`/`0x99`) | **Deduplicação de MAC BLE rotativo + Auracast 100% ao vivo:** identificada por `(PID, CRC-16/IBM)` sem duplicar cards. Mesmo tocando áudio em grupo Auracast com a Xtreme 4, mantém túnel BLE vivo para bateria real, EQ e desligamento pelo PC. |
 
-> Outras caixas compatíveis com protocolo Harman `0x0057` / `0xAA` (Charge 5/6, Flip 6, Pulse 5, Go 4, Clip 5) também são detectadas pelo scanner BLE e têm leitura de telemetria básica suportada.
+> **Outros modelos JBL compatíveis (mesma família protocolo `0x0057` / `0xAA`):** **Charge 5**, **Flip 6**, **Pulse 5** (PartyBoost + EQ 3 bandas), **Go 4**, **Clip 5** (Auracast + EQ 5 bandas) e **Charge 6** (Auracast + EQ 7 bandas) já estão cadastrados no catálogo e funcionam diretamente; modelos PartyBoost mais antigos (**Boombox 2**, **Xtreme 3**, **Flip 5**) são detectados pelo scanner BLE com bateria e PartyBoost básicos.  
+> **Nota sobre a geração Protocolo 4 (2025/2026+):** caixas que migraram para o novo protocolo binário `00 DD` / `0xFDDF` (como **Boombox 4** e futura **Xtreme 5**) ainda **não** possuem suporte completo de controle nesta versão — suporte planejado para releases futuras.
 
 ---
 
@@ -168,7 +169,7 @@ auralis/
 
 - **Backend & Bluetooth:** Rust (`windows` crate 0.58 WinRT BLE/GATT direto, `tokio`, `reqwest` + `rustls`, `sha2`)
 - **Shell Nativo:** Tauri v2 + WebView2 do Windows (memória típica ~35–45 MB, executável único ~9,6 MB)
-- **Interface:** HTML5 / CSS3 / Vanilla JS sem frameworks pesados, paleta autoral **Grafite Fosco & Champanhe Metálico** e fotos 3D reais das caixas por cor/modelo
+- **Interface:** Painel Compacto Dock (`472 × 740`) em HTML5 / CSS3 / Vanilla JS sem frameworks pesados, acabamento **Obsidiana OLED & Champanhe Dourado** e fotos 3D reais das caixas por cor/modelo
 
 ---
 
@@ -204,7 +205,7 @@ Encontrou algum problema ou quer sugerir suporte a outro modelo de caixa?
 
 - **Criador & Idealizador:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))**
 - **Engenharia & Automação:** **Antigravity**
-- **Versão Vigente:** **v1.1.7 Oficial (Build #9)** (`Auralis_Setup_x64.exe`)
+- **Versão Vigente:** **v1.2.0 Oficial (Build #10)** (`Auralis_Setup_x64.exe`)
 - **Distribuição:** **100% Gratuito** para a comunidade.
 
 > **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL.

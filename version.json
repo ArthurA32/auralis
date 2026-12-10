@@ -1,13 +1,14 @@
 {
   "x64": {
-    "version": "1.1.7",
-    "build": 9,
+    "version": "1.2.0",
+    "build": 10,
     "target": "Windows x64 Nativo",
     "releaseDate": "2026-12-10",
     "changelog": [
-      "Correção visual no card 'Caixas próximas compatíveis' (Multi-Caixas): eliminada a coluna espremida que quebrava o texto em linhas verticais e desalinhava os botões Reiniciar/Desligar — agora ocupa a largura confortável com nome completo, sublinha limpa e ações alinhadas em 1 linha horizontal",
-      "Ajuste preventivo de largura/quebra em badges, nós do radar e notificações toast mantendo intacta a paleta Grafite & Champanhe Dourado",
-      "Correção no parser de papel de grupo (extract_role_from_frames): prioriza sempre o frame oficial 0x16 (CMD_ROLE_INFO) antes do 0x6B (CMD_RET_LINK_MODE), evitando confundir resposta de modo PartyBoost/Auracast com Master/Slave"
+      "Novo visual completo: Painel Compacto estilo Dock (472×740) com acabamento Obsidiana OLED (#08090B) e Champanhe Dourado luminoso (#DFC08E → #FAF2E3) — sem desperdiçar a tela inteira do monitor para controlar suas caixas de som",
+      "Tudo acessível numa única coluna limpa sem ficar pulando entre abas: Deck rápido no topo com fotos reais 3D, Cartão Hero da caixa selecionada, Multi-Caixas (PartyBoost/Auracast em 1 clique), Equalizador retrátil com curva SVG ao vivo e Periféricos Bluetooth conectados",
+      "Popup próprio de alerta de bateria (toast.html) harmonizado com o acabamento Obsidiana OLED",
+      "Mantidas 100% das conquistas técnicas: motor BLE multi-sessão simultânea, Auracast ao vivo durante áudio, detecção nativa de RO_E_CLOSED (0x80000013), filtro anti-cache DEVPKEY_Device_IsConnected e Auto-Updater silencioso"
     ]
   }
 }

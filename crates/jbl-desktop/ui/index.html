@@ -7,24 +7,24 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Top Studio Bar (Sem sidebar lateral estilo IDE) -->
-    <header class="topbar">
-      <div class="brand" id="brandHomeBtn" title="Auralis — Controle Acústico Nativo">
+  <div class="dock-shell">
+    <!-- Topbar Compacta Obsidiana OLED -->
+    <header class="dock-topbar">
+      <div class="brand" id="brandHomeBtn" title="Auralis — Controle Acústico Bluetooth">
         <div class="brand-mark">
-          <svg viewBox="0 0 36 36" width="36" height="36" fill="none" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="28" height="28" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="auralisBg" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#25272C" />
-                <stop offset="100%" stop-color="#131417" />
+                <stop offset="0%" stop-color="#191B22" />
+                <stop offset="100%" stop-color="#090A0D" />
               </linearGradient>
               <linearGradient id="auralisGold" x1="6" y1="6" x2="30" y2="30" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#F1DCBA" />
-                <stop offset="50%" stop-color="#D4AF7A" />
-                <stop offset="100%" stop-color="#B98E55" />
+                <stop offset="0%" stop-color="#FAF2E3" />
+                <stop offset="52%" stop-color="#DFC08E" />
+                <stop offset="100%" stop-color="#B9945C" />
               </linearGradient>
             </defs>
-            <rect x="0.75" y="0.75" width="34.5" height="34.5" rx="9" fill="url(#auralisBg)" stroke="rgba(255,255,255,0.14)" stroke-width="1.1" />
+            <rect x="0.75" y="0.75" width="34.5" height="34.5" rx="9" fill="url(#auralisBg)" stroke="rgba(223,192,142,0.28)" stroke-width="1.1" />
             <rect x="7.5" y="14" width="2.8" height="8" rx="1.4" fill="url(#auralisGold)" />
             <rect x="12" y="10.5" width="2.8" height="15" rx="1.4" fill="url(#auralisGold)" />
             <rect x="16.6" y="7" width="2.8" height="22" rx="1.4" fill="url(#auralisGold)" />
@@ -34,316 +34,178 @@
         </div>
         <div class="brand-text">
           <span class="brand-title">Auralis</span>
-          <span class="brand-sub">Audio Control</span>
+          <span class="brand-status" id="bleStatusPill" title="Scanner Bluetooth LE ativo em tempo real">
+            <span class="dot live"></span>
+            <span id="bleStatusText">BLE Ativo</span>
+          </span>
         </div>
       </div>
 
-      <!-- Navegação central em pílula -->
-      <nav class="top-nav" role="tablist" aria-label="Navegação principal">
-        <button class="nav-pill active" data-tab="products">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="4" y="3" width="16" height="18" rx="4" />
-            <circle cx="12" cy="14" r="3.1" />
-            <circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none" />
-          </svg>
-          <span>Minhas Caixas</span>
-          <span class="nav-count" id="navProductsCount">0</span>
+      <div class="topbar-actions">
+        <button class="btn-chip update-btn" id="updateCheckBtn" title="Verificar atualizações no GitHub">
+          <span id="updateCheckLabel">v1.2.0</span>
         </button>
-
-        <button class="nav-pill" data-tab="party">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="2.2" />
-            <path d="M16.24 7.76a6 6 0 0 1 0 8.49" />
-            <path d="M7.76 16.24a6 6 0 0 1 0-8.49" />
-            <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-            <path d="M4.93 19.07a10 10 0 0 1 0-14.14" />
+        <button class="btn-icon" id="refreshAllBtn" title="Atualizar lista de caixas" aria-label="Atualizar">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+            <path d="M8 16H3v5" />
+            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+            <path d="M16 8h5V3" />
           </svg>
-          <span>Multi-Caixas</span>
         </button>
-
-        <button class="nav-pill" data-tab="detail">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="6" y1="20" x2="6" y2="14" />
-            <line x1="6" y1="10" x2="6" y2="4" />
-            <line x1="12" y1="20" x2="12" y2="12" />
-            <line x1="12" y1="8" x2="12" y2="4" />
-            <line x1="18" y1="20" x2="18" y2="16" />
-            <line x1="18" y1="12" x2="18" y2="4" />
-            <circle cx="6" cy="12" r="2" />
-            <circle cx="12" cy="10" r="2" />
-            <circle cx="18" cy="14" r="2" />
+        <button class="btn-icon" id="toggleLogBtn" title="Abrir log técnico Bluetooth" aria-label="Log técnico">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="4 17 10 11 4 5" />
+            <line x1="12" y1="19" x2="20" y2="19" />
           </svg>
-          <span>Controle &amp; EQ</span>
-          <span class="nav-live-dot hidden" id="navActiveSessionDot" title="Sessão BLE aberta"></span>
+          <span class="log-badge hidden" id="toggleLogCount">0</span>
         </button>
-      </nav>
-
-      <!-- Utilitários à direita -->
-      <div class="topbar-right">
-        <div class="radio-chip" id="bleStatusPill" title="Scanner Bluetooth LE ativo em tempo real">
-          <span class="dot live"></span>
-          <span>BLE Ativo</span>
-        </div>
-        <button class="btn-ghost btn-sm icon-label-btn update-btn" id="updateCheckBtn" title="Verificar atualizações no GitHub (ArthurA32/auralis)">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3v12" />
-            <path d="m7 10 5 5 5-5" />
-            <path d="M5 20h14" />
-          </svg>
-          <span id="updateCheckLabel">v1.1.7</span>
-        </button>
-        <button class="btn-ghost btn-sm icon-only-btn" id="settingsBtn" title="Configurações, segundo plano e alertas de bateria" aria-label="Configurações">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <button class="btn-icon" id="settingsBtn" title="Configurações, bandeja e alertas de bateria" aria-label="Configurações">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
         </button>
-        <button class="btn-ghost btn-sm icon-label-btn" id="toggleLogBtn" title="Abrir log técnico Bluetooth">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="4 17 10 11 4 5" />
-            <line x1="12" y1="19" x2="20" y2="19" />
-          </svg>
-          <span id="toggleLogLabel">Log (0)</span>
-        </button>
       </div>
     </header>
 
-    <!-- Toast notification -->
+    <!-- Toast flutuante interno -->
     <div id="toast" class="toast hidden"></div>
 
-    <!-- Main Content Stage -->
-    <main class="main-area">
-      <!-- TAB 1: MINHAS CAIXAS -->
-      <section class="tab-panel active" id="tab-products">
-        <header class="page-header">
-          <div>
-            <h1>Minhas Caixas</h1>
-            <p class="subtitle">Detecção Bluetooth LE em tempo real integrada ao áudio do Windows</p>
-          </div>
-          <div class="header-actions">
-            <button class="btn-ghost btn-sm hidden" id="restoreDismissedBtn" title="Mostrar novamente caixas excluídas nesta sessão">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                <path d="M3 3v5h5" />
-              </svg>
-              <span id="restoreDismissedLabel">Restaurar ocultas</span>
-            </button>
-            <button class="btn-secondary btn-sm" id="refreshAllBtn">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-                <path d="M8 16H3v5" />
-                <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-                <path d="M16 8h5V3" />
-              </svg>
-              <span>Atualizar</span>
-            </button>
-          </div>
-        </header>
-
-        <div id="productsGrid" class="products-grid">
-          <div class="empty-state">
+    <!-- Corpo rolável do Painel Compacto Dock -->
+    <main class="dock-main">
+      <!-- 1. SELETOR RÁPIDO DAS CAIXAS (PÍLULAS COM FOTO REAL 3D) -->
+      <section class="dock-section">
+        <div class="section-head">
+          <span class="section-title">Minhas Caixas <span class="count-pill" id="speakersCount">0</span></span>
+          <button class="link-btn hidden" id="restoreDismissedBtn" title="Mostrar novamente caixas excluídas nesta sessão">
+            <span id="restoreDismissedLabel">Restaurar ocultas</span>
+          </button>
+        </div>
+        <div id="speakerStrip" class="speaker-strip">
+          <div class="empty-compact">
             <div class="spinner"></div>
-            <p>Procurando caixas de som via Bluetooth LE...</p>
-            <small>Ligue uma caixa compatível por perto. Apenas dispositivos reais são exibidos.</small>
+            <span>Procurando caixas Bluetooth LE...</span>
           </div>
-        </div>
-
-        <!-- Outros periféricos Bluetooth monitorados pelo Windows (fones, headsets, etc.) -->
-        <div id="otherPeripheralsSection" class="peripherals-section hidden">
-          <div class="section-head">
-            <h2>Outros Periféricos Bluetooth</h2>
-            <span class="chip-muted" id="peripheralsHint">Monitor de bateria ativo • alerta em ≤ 20%</span>
-          </div>
-          <div id="otherPeripheralsGrid" class="peripherals-grid"></div>
         </div>
       </section>
 
-      <!-- TAB 2: MULTI-CAIXAS (PARTYBOOST / AURACAST) -->
-      <section class="tab-panel" id="tab-party">
-        <header class="page-header party-header">
+      <!-- 2. CARTÃO HERO DA CAIXA SELECIONADA -->
+      <section class="dock-card hero-card hidden" id="selectedSpeakerCard">
+        <div class="hero-top">
+          <div class="hero-thumb">
+            <img id="heroImg" src="" alt="Caixa" />
+          </div>
+          <div class="hero-meta">
+            <div class="badge-row" id="heroBadges"></div>
+            <h2 class="hero-name" id="heroName">-</h2>
+            <div class="hero-sub" id="heroSub">-</div>
+          </div>
+        </div>
+
+        <!-- Faixa de bateria + firmware + sons de aviso -->
+        <div class="hero-telemetry">
+          <div class="tele-batt">
+            <div class="tele-batt-head">
+              <span class="tele-label" id="heroBattLabel">Bateria</span>
+              <span class="tele-val" id="heroBattVal">--%</span>
+            </div>
+            <div class="mini-bar">
+              <div class="mini-bar-fill" id="heroBattFill" style="width: 0%"></div>
+            </div>
+          </div>
+          <div class="tele-tone" title="Bips ao ligar, desligar e parear via Bluetooth">
+            <span class="tele-label">Sons</span>
+            <label class="switch sm">
+              <input type="checkbox" id="toneToggle" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Ações rápidas da caixa selecionada -->
+        <div class="hero-actions">
+          <button class="btn-primary btn-sm flex-1" id="heroConnectBtn">
+            <span id="heroConnectLabel">Conectar Controle</span>
+          </button>
+          <button class="btn-ghost btn-sm hidden" id="heroDisconnectBtn" title="Encerrar sessão BLE desta caixa">
+            Encerrar BLE
+          </button>
+        </div>
+
+        <!-- Botões diretos de enlace da caixa selecionada (PartyBoost / Auracast) -->
+        <div class="hero-link-strip hidden" id="heroLinkStrip">
+          <div class="hero-link-desc" id="heroProtoDesc"></div>
+          <div class="hero-link-btns" id="heroLinkButtons"></div>
+        </div>
+      </section>
+
+      <!-- 3. MULTI-CAIXAS (PARTYBOOST / AURACAST) EM 1 CLIQUE -->
+      <section class="dock-card group-card" id="multiGroupCard" data-proto="partyboost">
+        <div class="group-head">
           <div>
-            <h1>Multi-Caixas</h1>
-            <p class="subtitle" id="partySubtitle">Gerencie grupos PartyBoost e Auracast direto do PC, sem depender do celular</p>
+            <div class="card-title">Multi-Caixas</div>
+            <div class="card-sub" id="groupSubtitle">Pareamento simultâneo pelo PC</div>
           </div>
-
-          <div class="protocol-switch" role="tablist">
-            <button class="proto-btn active" data-proto="partyboost" id="protoPartyBoostBtn">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z" />
-              </svg>
-              <span>PartyBoost</span>
-            </button>
-            <button class="proto-btn" data-proto="auracast" id="protoAuracastBtn">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
-                <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
-                <circle cx="12" cy="12" r="2" fill="currentColor" />
-                <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
-                <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
-              </svg>
-              <span>Auracast</span>
-            </button>
+          <div class="proto-switch" role="tablist">
+            <button class="proto-pill active" data-proto="partyboost" id="protoPartyBoostBtn">PartyBoost</button>
+            <button class="proto-pill" data-proto="auracast" id="protoAuracastBtn">Auracast</button>
           </div>
-        </header>
-
-        <!-- Radar Acústico -->
-        <div class="radar-card" id="radarCard" data-proto="partyboost">
-          <div class="radar-stage" id="radarStage">
-            <div class="radar-glow"></div>
-            <div class="radar-ring r1"></div>
-            <div class="radar-ring r2"></div>
-            <div class="radar-ring r3"></div>
-            <div id="radarContent" class="radar-content">
-              <p class="muted">Nenhuma caixa compatível detectada no momento.</p>
-            </div>
-          </div>
-
-          <div class="radar-actions" id="radarActions"></div>
         </div>
 
-        <!-- Caixas próximas compatíveis -->
-        <div class="nearby-section">
-          <div class="section-head">
-            <h2>Caixas próximas compatíveis</h2>
-            <span class="chip-muted" id="nearbyHint">Somente modelos compatíveis com PartyBoost</span>
+        <div id="groupNodes" class="group-nodes"></div>
+        <div id="groupActions" class="group-actions"></div>
+        <div id="groupNearbyList" class="group-nearby-list"></div>
+      </section>
+
+      <!-- 4. EQUALIZADOR NATIVO AO VIVO (COM CURVA SVG BEZIER) -->
+      <section class="dock-card eq-card hidden" id="eqCard">
+        <div class="eq-head">
+          <div>
+            <div class="card-title">Equalizador</div>
+            <div class="card-sub" id="eqSubtitle">Equalizador nativo do hardware</div>
           </div>
-          <div id="nearbyList" class="nearby-list"></div>
+          <div class="eq-head-actions">
+            <button class="btn-ghost btn-xs" id="eqResetBtn">Zerar</button>
+            <button class="btn-icon xs" id="eqCollapseBtn" title="Recolher / expandir equalizador" aria-label="Recolher equalizador">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="18 15 12 9 6 15" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="eqBody" class="eq-body">
+          <div id="eqPresetsRow" class="presets-row hidden"></div>
+
+          <div id="eqCurveWrap" class="eq-curve-wrap hidden">
+            <svg id="eqCurveSvg" viewBox="0 0 380 92" preserveAspectRatio="none"></svg>
+          </div>
+
+          <div id="eqSlidersContainer" class="eq-console"></div>
+
+          <div class="eq-footer">
+            <span class="eq-hint" id="eqStateHint">Ajuste as faixas e aplique na caixa</span>
+            <button class="btn-primary btn-sm" id="eqApplyBtn">Aplicar</button>
+          </div>
         </div>
       </section>
 
-      <!-- TAB 3: CONTROLE & EQ -->
-      <section class="tab-panel" id="tab-detail">
-        <div id="detailEmpty" class="empty-state">
-          <div class="empty-icon-ring">
-            <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="6" y1="20" x2="6" y2="14" />
-              <line x1="6" y1="10" x2="6" y2="4" />
-              <line x1="12" y1="20" x2="12" y2="12" />
-              <line x1="12" y1="8" x2="12" y2="4" />
-              <line x1="18" y1="20" x2="18" y2="16" />
-              <line x1="18" y1="12" x2="18" y2="4" />
-              <circle cx="6" cy="12" r="2" />
-              <circle cx="12" cy="10" r="2" />
-              <circle cx="18" cy="14" r="2" />
-            </svg>
-          </div>
-          <p>Selecione uma caixa em <strong>Minhas Caixas</strong> ou na barra inferior para abrir o painel.</p>
-          <small>A sessão BLE dedicada permite ajustar EQ, sons e enlace sem interromper o áudio A2DP.</small>
+      <!-- 5. OUTROS PERIFÉRICOS BLUETOOTH CONECTADOS -->
+      <section class="dock-section hidden" id="otherPeripheralsSection">
+        <div class="section-head">
+          <span class="section-title">Outros Periféricos BT</span>
+          <span class="section-hint" id="peripheralsHint">Conectados agora</span>
         </div>
-
-        <div id="detailContent" class="detail-layout hidden">
-          <header class="detail-hero">
-            <div class="detail-img-wrap">
-              <div class="spotlight-disc"></div>
-              <img id="detailImg" src="" alt="Speaker" />
-            </div>
-            <div class="detail-meta">
-              <div class="detail-badges" id="detailBadges"></div>
-              <h1 id="detailName">-</h1>
-              <p class="subtitle" id="detailSub">-</p>
-
-              <div class="detail-stats">
-                <div class="stat-box">
-                  <span class="stat-label">Bateria real</span>
-                  <div class="stat-val-row">
-                    <span class="stat-val" id="detailBattery">--%</span>
-                  </div>
-                  <div class="mini-bar"><div class="mini-bar-fill" id="detailBatteryFill" style="width: 0%"></div></div>
-                </div>
-                <div class="stat-box">
-                  <span class="stat-label">Firmware</span>
-                  <span class="stat-val mono" id="detailFirmware">--</span>
-                </div>
-                <div class="stat-box">
-                  <span class="stat-label">Modo de grupo</span>
-                  <span class="stat-val" id="detailRole">Normal</span>
-                </div>
-              </div>
-
-              <div class="detail-hero-actions">
-                <button class="btn-secondary btn-sm" id="detailRefreshBtn">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-                    <path d="M8 16H3v5" />
-                    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-                    <path d="M16 8h5V3" />
-                  </svg>
-                  <span>Sincronizar agora</span>
-                </button>
-                <button class="btn-ghost btn-sm" id="detailDisconnectBtn">Encerrar sessão BLE</button>
-              </div>
-            </div>
-          </header>
-
-          <div class="detail-cards">
-            <!-- Card esquerdo: Controles da Caixa -->
-            <div class="card">
-              <h3>Controles da Caixa</h3>
-              <div class="control-row">
-                <div>
-                  <div class="control-title">Sons de aviso</div>
-                  <div class="control-desc">Bips ao ligar, desligar e parear via Bluetooth</div>
-                </div>
-                <label class="switch">
-                  <input type="checkbox" id="toneToggle" />
-                  <span class="slider"></span>
-                </label>
-              </div>
-
-              <div class="divider"></div>
-
-              <div class="control-block">
-                <div class="control-title">Enlace Multi-Caixas</div>
-                <div class="control-desc" id="detailProtoDesc">Protocolos compatíveis com este hardware</div>
-                <div class="link-btn-row" id="detailLinkButtons"></div>
-              </div>
-            </div>
-
-            <!-- Card direito: Mesa de Equalização -->
-            <div class="card eq-card">
-              <div class="card-head">
-                <div>
-                  <h3>Equalizador</h3>
-                  <div class="control-desc" id="eqSubtitle">Equalizador nativo do hardware</div>
-                </div>
-                <button class="btn-ghost btn-sm" id="eqResetBtn">Zerar (Flat)</button>
-              </div>
-
-              <div id="eqPresetsRow" class="presets-row hidden"></div>
-
-              <div id="eqCurveWrap" class="eq-curve-wrap hidden">
-                <svg id="eqCurveSvg" viewBox="0 0 460 116" preserveAspectRatio="none"></svg>
-              </div>
-
-              <div id="eqSlidersContainer" class="eq-console"></div>
-
-              <div class="eq-footer">
-                <span class="eq-hint" id="eqStateHint">Ajuste as faixas e aplique na caixa</span>
-                <button class="btn-primary" id="eqApplyBtn">Aplicar na caixa</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <div id="otherPeripheralsGrid" class="peripherals-list"></div>
       </section>
     </main>
 
-    <!-- Mini-Barra Inferior Fixa da Caixa Ativa / Principal -->
-    <footer class="active-dock" id="activeDock">
-      <div class="dock-left" id="dockInfo">
-        <div class="dock-placeholder-dot"></div>
-        <div class="dock-meta">
-          <div class="dock-title">Aguardando caixas próximas</div>
-          <div class="dock-sub">Ligue uma caixa compatível para controle rápido</div>
-        </div>
-      </div>
-      <div class="dock-actions" id="dockActions"></div>
-    </footer>
-
-    <!-- Drawer de Log Técnico (deslizante acima da mini-barra) -->
+    <!-- Drawer de Log Técnico BLE -->
     <div id="logDrawer" class="log-drawer hidden">
       <div class="log-header">
-        <span>Telemetria Bluetooth LE • Protocolo 0xAA</span>
-        <button class="btn-ghost btn-sm" id="closeLogBtn">Fechar</button>
+        <span>Telemetria BLE • 0xAA (<span id="logDrawerCount">0</span>)</span>
+        <button class="btn-ghost btn-xs" id="closeLogBtn">Fechar</button>
       </div>
       <div id="logBody" class="log-body"></div>
     </div>
@@ -353,18 +215,18 @@
       <div class="modal-card">
         <div class="modal-head">
           <div>
-            <span class="badge gold" id="updateVersionBadge">Nova atualização</span>
-            <h2 id="updateModalTitle">Atualização do Auralis disponível</h2>
-            <p class="subtitle" id="updateModalSub">GitHub Releases • ArthurA32/auralis</p>
+            <span class="badge gold" id="updateVersionBadge">Atualização</span>
+            <h2 id="updateModalTitle">Atualização do Auralis</h2>
+            <p class="card-sub" id="updateModalSub">GitHub Releases • ArthurA32/auralis</p>
           </div>
-          <button class="btn-ghost btn-sm" id="closeUpdateModalBtn">Fechar</button>
+          <button class="btn-ghost btn-xs" id="closeUpdateModalBtn">Fechar</button>
         </div>
 
         <div class="update-notes" id="updateNotesBox">Carregando notas da versão...</div>
 
         <div class="update-progress-wrap hidden" id="updateProgressWrap">
           <div class="update-progress-head">
-            <span id="updateProgressStage">Baixando Auralis.exe...</span>
+            <span id="updateProgressStage">Baixando Auralis_Setup_x64.exe...</span>
             <span class="mono" id="updateProgressPct">0%</span>
           </div>
           <div class="mini-bar update-bar">
@@ -375,30 +237,30 @@
 
         <div class="modal-actions">
           <button class="btn-ghost btn-sm" id="updateLaterBtn">Depois</button>
-          <button class="btn-secondary btn-sm hidden" id="updateRecheckBtn">Verificar Novamente</button>
-          <button class="btn-primary" id="updateDownloadBtn">Baixar Atualização</button>
-          <button class="btn-primary hidden" id="updateRestartBtn">Instalar e Reiniciar Agora</button>
+          <button class="btn-secondary btn-sm hidden" id="updateRecheckBtn">Verificar</button>
+          <button class="btn-primary btn-sm" id="updateDownloadBtn">Baixar Atualização</button>
+          <button class="btn-primary btn-sm hidden" id="updateRestartBtn">Instalar e Reiniciar</button>
         </div>
       </div>
     </div>
 
     <!-- Modal de Configurações, Segundo Plano e Alertas de Bateria -->
     <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
-      <div class="modal-card settings-card">
+      <div class="modal-card">
         <div class="modal-head">
           <div>
-            <span class="badge gold">Segundo Plano &amp; Monitoramento</span>
-            <h2 id="settingsModalTitle">Configurações do Auralis</h2>
-            <p class="subtitle">Monitoramento ultraleve na bandeja (~6 MB RAM) com popup de alerta próprio</p>
+            <span class="badge gold">Segundo Plano &amp; Alertas</span>
+            <h2 id="settingsModalTitle">Configurações</h2>
+            <p class="card-sub">Monitoramento ultraleve na bandeja (~6 MB RAM)</p>
           </div>
-          <button class="btn-ghost btn-sm" id="closeSettingsModalBtn">Fechar</button>
+          <button class="btn-ghost btn-xs" id="closeSettingsModalBtn">Fechar</button>
         </div>
 
         <div class="settings-list">
           <div class="control-row">
             <div>
               <div class="control-title">Minimizar para a bandeja ao fechar</div>
-              <div class="control-desc">Fecha a janela gráfica para economizar RAM e mantém só o monitor em segundo plano</div>
+              <div class="control-desc">Encerra a janela gráfica e mantém só o monitor Rust</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="cfgMinimizeTray" checked />
@@ -409,7 +271,7 @@
           <div class="control-row">
             <div>
               <div class="control-title">Iniciar com o Windows</div>
-              <div class="control-desc">Abre silenciosamente na bandeja ao ligar o PC para monitorar baterias</div>
+              <div class="control-desc">Abre minimizado na bandeja ao ligar o PC</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="cfgStartWindows" />
@@ -417,12 +279,12 @@
             </label>
           </div>
 
-          <div class="divider compact"></div>
+          <div class="divider"></div>
 
           <div class="control-row">
             <div>
               <div class="control-title">Notificação de bateria baixa</div>
-              <div class="control-desc">Exibe notificação flutuante própria do Auralis no canto inferior direito</div>
+              <div class="control-desc">Popup próprio do Auralis no canto inferior direito</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="cfgBatteryAlert" checked />
@@ -443,8 +305,8 @@
 
           <div class="control-row">
             <div>
-              <div class="control-title">Monitorar fones e outros periféricos Bluetooth</div>
-              <div class="control-desc">Lê a bateria de fones (ex: Buds, headsets) conectados ao Windows</div>
+              <div class="control-title">Monitorar outros periféricos BT</div>
+              <div class="control-desc">Lê bateria de fones/headsets realmente conectados</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="cfgMonitorOthers" checked />
@@ -454,9 +316,9 @@
         </div>
 
         <div class="modal-actions settings-footer">
-          <button class="btn-ghost btn-sm" id="btnHideToTrayNow" title="Fecha a janela e continua na bandeja">Ir para bandeja</button>
+          <button class="btn-ghost btn-sm" id="btnHideToTrayNow" title="Fecha a janela e continua na bandeja">Bandeja</button>
           <div class="settings-footer-right">
-            <button class="btn-secondary btn-sm" id="btnTestBatteryToast">Testar notificação</button>
+            <button class="btn-secondary btn-sm" id="btnTestBatteryToast">Testar alerta</button>
             <button class="btn-primary btn-sm" id="btnSaveSettings">Salvar</button>
           </div>
         </div>
