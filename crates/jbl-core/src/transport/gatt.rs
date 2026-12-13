@@ -22,7 +22,7 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{
 use windows::Devices::Bluetooth::{
     BluetoothAddressType, BluetoothCacheMode, BluetoothConnectionStatus, BluetoothLEDevice,
 };
-use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
+use windows::Foundation::{AsyncStatus, EventRegistrationToken, IAsyncOperation, TypedEventHandler};
 use windows::Storage::Streams::{DataReader, DataWriter};
 
 // 65786365-6c70-6f69-6e74-2e636f6d0000 ("excelpoint.com\0\0")
@@ -62,6 +62,62 @@ pub enum GattError {
     Join(String),
 }
 
+const WINRT_ADDR_TIMEOUT: Duration = Duration::from_secs(4);
+const WINRT_SVC_UNCACHED_TIMEOUT: Duration = Duration::from_secs(5);
+const WINRT_SVC_CACHED_TIMEOUT: Duration = Duration::from_secs(2);
+const WINRT_CHARS_TIMEOUT: Duration = Duration::from_secs(4);
+const WINRT_CCCD_TIMEOUT: Duration = Duration::from_secs(4);
+const WINRT_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+const CONNECT_TOTAL_TIMEOUT: Duration = Duration::from_secs(11);
+
+/// Aguarda uma `IAsyncOperation<T>` do WinRT com timeout rigoroso e cancelamento explicito
+/// (`op.Cancel()`), evitando travamentos infinitos no driver Bluetooth do Windows quando
+/// uma caixa para de anunciar BLE ou fecha o link silenciosamente.
+fn wait_async_op<T: windows::core::RuntimeType>(
+    op: IAsyncOperation<T>,
+    timeout: Duration,
+) -> Result<T, GattError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match op.Status() {
+            Ok(AsyncStatus::Completed) => {
+                return op.GetResults().map_err(|e| {
+                    if is_winrt_closed_hresult(e.code().0 as u32) {
+                        GattError::SessionClosedBySpeaker
+                    } else {
+                        GattError::WinRt(e)
+                    }
+                });
+            }
+            Ok(AsyncStatus::Canceled) => return Err(GattError::Timeout),
+            Ok(AsyncStatus::Error) => {
+                return op.GetResults().map_err(|e| {
+                    if is_winrt_closed_hresult(e.code().0 as u32) {
+                        GattError::SessionClosedBySpeaker
+                    } else {
+                        GattError::WinRt(e)
+                    }
+                });
+            }
+            Ok(_) => {
+                if Instant::now() >= deadline {
+                    let _ = op.Cancel();
+                    return Err(GattError::Timeout);
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            Err(e) => {
+                let _ = op.Cancel();
+                return Err(if is_winrt_closed_hresult(e.code().0 as u32) {
+                    GattError::SessionClosedBySpeaker
+                } else {
+                    GattError::WinRt(e)
+                });
+            }
+        }
+    }
+}
+
 impl GattError {
     /// Retorna `true` quando o túnel BLE GATT foi encerrado pelo firmware da caixa ou ficou inacessível
     /// (caso típico do PartyBoost da JBL ao iniciar streaming de áudio em par: `RO_E_CLOSED 0x80000013`).
@@ -92,31 +148,56 @@ pub struct JblGattConnection {
 unsafe impl Send for JblGattConnection {}
 
 impl JblGattConnection {
-    /// Abre conexao BLE GATT e assina notificacoes RX (`...0001`), com retry automatico
-    /// (espelhando `GattControllerImpl.attemptReconnect` do APK oficial para absorver jitter de RF).
+    /// Abre conexao BLE GATT e assina notificacoes RX (`...0001`), com timeout rigoroso por
+    /// operacao WinRT + teto global de 11s (nunca trava indefinidamente quando a caixa esta
+    /// silenciosa no BLE).
     pub async fn connect(ble_address: u64, is_random: bool) -> Result<Self, GattError> {
-        let mut last_err = GattError::Unreachable;
-        for attempt in 1..=3u8 {
-            match tokio::task::spawn_blocking(move || Self::connect_blocking(ble_address, is_random))
-                .await
-                .map_err(|e| GattError::Join(e.to_string()))?
-            {
-                Ok(conn) => return Ok(conn),
-                Err(e) => {
-                    warn!(
-                        attempt,
-                        ble_address = format!("{:012X}", ble_address),
-                        error = %e,
-                        "Tentativa de conexao GATT falhou"
-                    );
-                    last_err = e;
-                    if attempt < 3 {
-                        tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
+        let fut = async {
+            let mut last_err = GattError::Unreachable;
+            for attempt in 1..=2u8 {
+                let res = tokio::time::timeout(
+                    Duration::from_secs(9),
+                    tokio::task::spawn_blocking(move || Self::connect_blocking(ble_address, is_random)),
+                )
+                .await;
+
+                match res {
+                    Ok(Ok(Ok(conn))) => return Ok(conn),
+                    Ok(Ok(Err(e))) => {
+                        warn!(
+                            attempt,
+                            ble_address = format!("{:012X}", ble_address),
+                            error = %e,
+                            "Tentativa de conexao GATT falhou"
+                        );
+                        let fail_fast = matches!(e, GattError::Timeout | GattError::Unreachable);
+                        last_err = e;
+                        if fail_fast || attempt >= 2 {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                    }
+                    Ok(Err(join_err)) => {
+                        last_err = GattError::Join(join_err.to_string());
+                        break;
+                    }
+                    Err(_) => {
+                        warn!(
+                            attempt,
+                            ble_address = format!("{:012X}", ble_address),
+                            "Timeout global na abertura GATT BLE"
+                        );
+                        last_err = GattError::Timeout;
+                        break;
                     }
                 }
             }
-        }
-        Err(last_err)
+            Err(last_err)
+        };
+
+        tokio::time::timeout(CONNECT_TOTAL_TIMEOUT, fut)
+            .await
+            .unwrap_or(Err(GattError::Timeout))
     }
 
     fn connect_blocking(ble_address: u64, is_random: bool) -> Result<Self, GattError> {
@@ -126,32 +207,49 @@ impl JblGattConnection {
             BluetoothAddressType::Public
         };
 
-        let device = BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(
+        let dev_op = BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(
             ble_address,
             addr_type,
-        )?
-        .get()
-        .map_err(|_| GattError::Unreachable)?;
+        )?;
+        let device = wait_async_op(dev_op, WINRT_ADDR_TIMEOUT).map_err(|e| match e {
+            GattError::Timeout => GattError::Timeout,
+            _ => GattError::Unreachable,
+        })?;
 
-        let mut svc_res = device
-            .GetGattServicesForUuidWithCacheModeAsync(
-                EXCELPOINT_SVC_GUID,
-                BluetoothCacheMode::Uncached,
-            )?
-            .get()?;
+        let svc_op = device.GetGattServicesForUuidWithCacheModeAsync(
+            EXCELPOINT_SVC_GUID,
+            BluetoothCacheMode::Uncached,
+        )?;
+        let mut svc_res_opt = match wait_async_op(svc_op, WINRT_SVC_UNCACHED_TIMEOUT) {
+            Ok(r) => Some(r),
+            Err(GattError::Timeout) => {
+                // Caixa provavelmente sem anuncio BLE ativo; tenta cache rapido (2s) antes de desistir limpo
+                None
+            }
+            Err(e) => {
+                let _ = device.Close();
+                return Err(e);
+            }
+        };
 
-        let mut ok_svc = svc_res.Status()? == GattCommunicationStatus::Success
-            && svc_res.Services()?.Size()? > 0;
+        let mut ok_svc = svc_res_opt
+            .as_ref()
+            .map(|r| {
+                r.Status().ok() == Some(GattCommunicationStatus::Success)
+                    && r.Services().map(|s| s.Size().unwrap_or(0)).unwrap_or(0) > 0
+            })
+            .unwrap_or(false);
+
         if !ok_svc {
             if let Ok(cached_op) = device.GetGattServicesForUuidWithCacheModeAsync(
                 EXCELPOINT_SVC_GUID,
                 BluetoothCacheMode::Cached,
             ) {
-                if let Ok(cached_res) = cached_op.get() {
+                if let Ok(cached_res) = wait_async_op(cached_op, WINRT_SVC_CACHED_TIMEOUT) {
                     if cached_res.Status().ok() == Some(GattCommunicationStatus::Success)
                         && cached_res.Services().map(|s| s.Size().unwrap_or(0)).unwrap_or(0) > 0
                     {
-                        svc_res = cached_res;
+                        svc_res_opt = Some(cached_res);
                         ok_svc = true;
                     }
                 }
@@ -159,22 +257,39 @@ impl JblGattConnection {
         }
 
         if !ok_svc {
-            let st = svc_res.Status().ok();
-            let sz = svc_res.Services().map(|s| s.Size().unwrap_or(0)).unwrap_or(0);
+            let timed_out = svc_res_opt.is_none();
+            let st = svc_res_opt.as_ref().and_then(|r| r.Status().ok());
+            let sz = svc_res_opt
+                .as_ref()
+                .and_then(|r| r.Services().ok())
+                .map(|s| s.Size().unwrap_or(0))
+                .unwrap_or(0);
             warn!(
                 ble_address = format!("{:012X}", ble_address),
                 status = ?st,
                 services = sz,
+                timed_out,
                 "Servico GATT Harman indisponivel"
             );
             let _ = device.Close();
-            return Err(GattError::ServiceNotFound);
+            return Err(if timed_out {
+                GattError::Timeout
+            } else {
+                GattError::ServiceNotFound
+            });
         }
 
+        let svc_res = svc_res_opt.unwrap();
         let service = svc_res.Services()?.GetAt(0)?;
-        let chars_res = service
-            .GetCharacteristicsWithCacheModeAsync(BluetoothCacheMode::Uncached)?
-            .get()?;
+        let chars_op = service.GetCharacteristicsWithCacheModeAsync(BluetoothCacheMode::Uncached)?;
+        let chars_res = match wait_async_op(chars_op, WINRT_CHARS_TIMEOUT) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = service.Close();
+                let _ = device.Close();
+                return Err(e);
+            }
+        };
 
         if chars_res.Status()? != GattCommunicationStatus::Success {
             let _ = service.Close();
@@ -229,11 +344,18 @@ impl JblGattConnection {
             Ok(())
         }))?;
 
-        let cccd = rx_c
-            .WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue::Notify,
-            )?
-            .get()?;
+        let cccd_op = rx_c.WriteClientCharacteristicConfigurationDescriptorAsync(
+            GattClientCharacteristicConfigurationDescriptorValue::Notify,
+        )?;
+        let cccd = match wait_async_op(cccd_op, WINRT_CCCD_TIMEOUT) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = rx_c.RemoveValueChanged(token);
+                let _ = service.Close();
+                let _ = device.Close();
+                return Err(e);
+            }
+        };
 
         if cccd != GattCommunicationStatus::Success {
             let _ = rx_c.RemoveValueChanged(token);
@@ -326,14 +448,17 @@ impl JblGattConnection {
             writer.WriteBytes(&data)?;
             let buf = writer.DetachBuffer()?;
             match tx_c.WriteValueWithResultAndOptionAsync(&buf, first_opt) {
-                Ok(op) => match op.get() {
+                Ok(op) => match wait_async_op(op, WINRT_WRITE_TIMEOUT) {
                     Ok(res) => {
                         if res.Status().ok() == Some(GattCommunicationStatus::Success) {
                             return Ok(());
                         }
                     }
-                    Err(e) if is_winrt_closed_hresult(e.code().0 as u32) => {
+                    Err(GattError::SessionClosedBySpeaker) => {
                         return Err(GattError::SessionClosedBySpeaker);
+                    }
+                    Err(GattError::Timeout) => {
+                        return Err(GattError::Timeout);
                     }
                     Err(_) => {}
                 },
@@ -355,13 +480,7 @@ impl JblGattConnection {
                         GattError::WinRt(e)
                     }
                 })?;
-            let res2 = op2.get().map_err(|e| {
-                if is_winrt_closed_hresult(e.code().0 as u32) {
-                    GattError::SessionClosedBySpeaker
-                } else {
-                    GattError::WinRt(e)
-                }
-            })?;
+            let res2 = wait_async_op(op2, WINRT_WRITE_TIMEOUT)?;
             let status2 = res2.Status().map_err(|e| {
                 if is_winrt_closed_hresult(e.code().0 as u32) {
                     GattError::SessionClosedBySpeaker

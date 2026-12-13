@@ -25,13 +25,14 @@ const state = {
   detail: null,
   logs: [],
   busy: false,
+  busySince: 0,
   eqCollapsed: false,
   eqDraftSimple: [0, 0, 0],
   eqDraft5: [0, 0, 0, 0, 0],
   eqDraft7: [0, 0, 0, 0, 0, 0, 0],
   eqActiveCategory: null,
-  appVersion: "1.4.0",
-  appBuild: 12,
+  appVersion: "1.4.1",
+  appBuild: 13,
   appTarget: "Windows Nativo",
   updateInfo: null,
   updateDownloading: false,
@@ -645,9 +646,26 @@ function renderMultiGroup() {
   }
 }
 
-async function openSpeakerControl(bleMac) {
-  if (state.busy) return;
+function acquireBusy(feedbackMsg) {
+  const now = Date.now();
+  // Watchdog de 18s: mesmo se alguma chamada IPC demorar, os botoes nunca congelam definitivamente
+  if (state.busy && now - state.busySince < 18000) {
+    showToast("Aguarde a operação Bluetooth anterior finalizar...", false);
+    return false;
+  }
   state.busy = true;
+  state.busySince = now;
+  if (feedbackMsg) showToast(feedbackMsg);
+  return true;
+}
+
+function releaseBusy() {
+  state.busy = false;
+  state.busySince = 0;
+}
+
+async function openSpeakerControl(bleMac) {
+  if (!acquireBusy("Conectando à caixa via Bluetooth LE...")) return;
   try {
     const detail = await invoke("open_speaker_panel", { bleMac });
     state.detail = detail;
@@ -664,7 +682,7 @@ async function openSpeakerControl(bleMac) {
   } catch (e) {
     showToast(`Erro ao abrir caixa: ${e}`, true);
   } finally {
-    state.busy = false;
+    releaseBusy();
   }
 }
 
@@ -954,8 +972,7 @@ function renderOtherPeripherals() {
 }
 
 async function applyPreset(bleMac, preset) {
-  if (state.busy) return;
-  state.busy = true;
+  if (!acquireBusy(`Aplicando preset ${preset}...`)) return;
   try {
     const detail = await invoke("set_preset_eq", { bleMac, preset });
     state.detail = detail;
@@ -967,14 +984,12 @@ async function applyPreset(bleMac, preset) {
   } catch (e) {
     showToast(`Erro ao aplicar preset: ${e}`, true);
   } finally {
-    state.busy = false;
+    releaseBusy();
   }
 }
 
 async function triggerLinkMode(bleMac, mode, isSecondary, okMessage) {
-  if (state.busy) return;
-  state.busy = true;
-  showToast(`Enviando comando Bluetooth (${mode})...`);
+  if (!acquireBusy(`Enviando comando Bluetooth (${mode})...`)) return;
   try {
     await invoke("set_link_mode", { bleMac, mode, isSecondary });
     showToast(okMessage);
@@ -990,15 +1005,13 @@ async function triggerLinkMode(bleMac, mode, isSecondary, okMessage) {
     showToast(`${e}`, true);
     await fetchSnapshot();
   } finally {
-    state.busy = false;
+    releaseBusy();
   }
 }
 
 async function triggerStartMultiGroup(protocol, bleMacs) {
-  if (state.busy) return;
-  state.busy = true;
   const label = protocol === "auracast" ? "Auracast" : "PartyBoost";
-  showToast(`Abrindo túneis BLE simultâneos e conectando ${bleMacs.length} caixas em ${label}...`);
+  if (!acquireBusy(`Conectando ${bleMacs.length} caixa(s) em ${label}...`)) return;
   try {
     const res = await invoke("start_multi_group", { protocol, bleMacs });
     showToast(res.message || `Grupo ${label} conectado!`);
@@ -1014,15 +1027,13 @@ async function triggerStartMultiGroup(protocol, bleMacs) {
     showToast(`${e}`, true);
     await fetchSnapshot();
   } finally {
-    state.busy = false;
+    releaseBusy();
   }
 }
 
 async function triggerStopMultiGroup(protocol, bleMacs) {
-  if (state.busy) return;
-  state.busy = true;
   const label = protocol === "auracast" ? "Auracast" : "PartyBoost";
-  showToast(`Desligando ${label} nas caixas do grupo...`);
+  if (!acquireBusy(`Desligando ${label} nas caixas do grupo...`)) return;
   try {
     const res = await invoke("stop_multi_group", { protocol, bleMacs });
     showToast(res.message || `Grupo ${label} desligado!`);
@@ -1038,15 +1049,13 @@ async function triggerStopMultiGroup(protocol, bleMacs) {
     showToast(`${e}`, true);
     await fetchSnapshot();
   } finally {
-    state.busy = false;
+    releaseBusy();
   }
 }
 
 async function triggerResyncLink(bleMac, mode, speakerName) {
-  if (state.busy) return;
-  state.busy = true;
   const label = mode === "auracast" ? "Auracast" : "PartyBoost";
-  showToast(`Reiniciando ${label} em ${speakerName}...`);
+  if (!acquireBusy(`Reiniciando ${label} em ${speakerName}...`)) return;
   try {
     await invoke("resync_partyboost_speaker", { bleMac, mode });
     showToast(`${label} reiniciado em ${speakerName}!`);
@@ -1062,7 +1071,7 @@ async function triggerResyncLink(bleMac, mode, speakerName) {
     showToast(`Erro ao reiniciar ${label}: ${e}`, true);
     await fetchSnapshot();
   } finally {
-    state.busy = false;
+    releaseBusy();
   }
 }
 
@@ -1130,9 +1139,9 @@ document.getElementById("protoAuracastBtn").addEventListener("click", () => {
 
 document.getElementById("heroConnectBtn").addEventListener("click", async () => {
   const sp = getSelectedSpeakerCard();
-  if (!sp || state.busy) return;
+  if (!sp) return;
   if (sp.is_gatt_session_open) {
-    state.busy = true;
+    if (!acquireBusy("Sincronizando dados da caixa...")) return;
     try {
       const d = await invoke("refresh_active_speaker", { bleMac: sp.ble_mac });
       if (d) {
@@ -1147,7 +1156,7 @@ document.getElementById("heroConnectBtn").addEventListener("click", async () => 
       showToast(`Erro ao sincronizar: ${e}`, true);
       await fetchSnapshot();
     } finally {
-      state.busy = false;
+      releaseBusy();
     }
   } else {
     await openSpeakerControl(sp.ble_mac);
@@ -1195,8 +1204,8 @@ document.getElementById("eqResetBtn").addEventListener("click", () => {
 });
 
 document.getElementById("eqApplyBtn").addEventListener("click", async () => {
-  if (!state.detail || state.busy) return;
-  state.busy = true;
+  if (!state.detail) return;
+  if (!acquireBusy("Aplicando equalizador na caixa...")) return;
   const d = state.detail;
   try {
     let updated = null;
@@ -1218,7 +1227,7 @@ document.getElementById("eqApplyBtn").addEventListener("click", async () => {
   } catch (e) {
     showToast(`Erro ao aplicar EQ: ${e}`, true);
   } finally {
-    state.busy = false;
+    releaseBusy();
   }
 });
 

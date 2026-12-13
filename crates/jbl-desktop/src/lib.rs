@@ -217,6 +217,9 @@ pub struct AppState {
     /// Multi-sessao BLE simultanea indexada pela chave canonica da caixa (validado em bancada:
     /// Boombox 3 + Xtreme 4 e Xtreme 4 + Flip 7 suportam 2+ tuneis BLE abertos ao mesmo tempo).
     sessions: TokioMutex<HashMap<String, ActiveSession>>,
+    /// Espelho ultraleve (lock de microssegundos) para `build_snapshot()` e monitor de bateria
+    /// NUNCA bloquearem esperando I/O BLE em `sessions` (fim definitivo de carregamento infinito no Ctrl+R).
+    sessions_ui_cache: StdMutex<HashMap<String, (String, u16, bool, SpeakerDevInfo)>>,
     /// Chave canonica da ultima caixa em foco no painel Controle & EQ.
     focused_key: StdMutex<Option<String>>,
     saved: StdMutex<Vec<SavedSpeaker>>,
@@ -547,6 +550,7 @@ impl AppState {
         Self {
             scanner: Arc::new(StdMutex::new(None)),
             sessions: TokioMutex::new(HashMap::new()),
+            sessions_ui_cache: StdMutex::new(HashMap::new()),
             focused_key: StdMutex::new(None),
             saved: StdMutex::new(saved),
             saved_path,
@@ -563,6 +567,51 @@ impl AppState {
             quitting: AtomicBool::new(false),
             audio_sync: Arc::new(StdMutex::new(audio_sync::AudioSyncManager::new())),
             logs: StdMutex::new(VecDeque::with_capacity(MAX_WIRE_LOGS)),
+        }
+    }
+
+    fn sync_sessions_ui_cache(&self, map: &HashMap<String, ActiveSession>) {
+        if let Ok(mut cache) = self.sessions_ui_cache.lock() {
+            cache.clear();
+            for (k, a) in map {
+                cache.insert(
+                    k.clone(),
+                    (
+                        a.ble_mac.clone(),
+                        a.pid,
+                        a.auracast_active,
+                        a.last_info.clone(),
+                    ),
+                );
+            }
+        }
+    }
+
+    fn snapshot_sessions_nonblocking(&self) -> Vec<(String, String, u16, bool, SpeakerDevInfo)> {
+        if let Ok(sg) = self.sessions.try_lock() {
+            self.sync_sessions_ui_cache(&sg);
+            sg.iter()
+                .map(|(k, a)| {
+                    (
+                        k.clone(),
+                        a.ble_mac.clone(),
+                        a.pid,
+                        a.auracast_active,
+                        a.last_info.clone(),
+                    )
+                })
+                .collect()
+        } else {
+            self.sessions_ui_cache
+                .lock()
+                .map(|m| {
+                    m.iter()
+                        .map(|(k, (mac, pid, ac, info))| {
+                            (k.clone(), mac.clone(), *pid, *ac, info.clone())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
         }
     }
 
@@ -912,28 +961,22 @@ impl AppState {
 
         let now_ms = now_epoch_ms();
         let focused_key = self.focused_key.lock().ok().and_then(|g| g.clone());
-        let sessions_guard = self.sessions.lock().await;
-        let open_sessions_meta: Vec<(String, String, u16, bool, SpeakerDevInfo)> = sessions_guard
+        // NUNCA trava esperando I/O BLE em `self.sessions.lock().await`:
+        // usa `try_lock()` com espelho instantaneo (`sessions_ui_cache`), garantindo Ctrl+R < 5 ms!
+        let open_sessions_meta = self.snapshot_sessions_nonblocking();
+        let open_session_macs: Vec<String> = open_sessions_meta
             .iter()
-            .map(|(k, a)| {
-                (
-                    k.clone(),
-                    a.ble_mac.clone(),
-                    a.pid,
-                    a.auracast_active,
-                    a.last_info.clone(),
-                )
-            })
-            .collect();
-        let open_session_macs: Vec<String> = sessions_guard
-            .values()
-            .map(|a| a.ble_mac.clone())
+            .map(|(_, mac, _, _, _)| mac.clone())
             .collect();
         let active_ble_mac = focused_key
             .as_deref()
-            .and_then(|fk| sessions_guard.get(fk).map(|a| a.ble_mac.clone()))
+            .and_then(|fk| {
+                open_sessions_meta
+                    .iter()
+                    .find(|(k, _, _, _, _)| k == fk)
+                    .map(|(_, mac, _, _, _)| mac.clone())
+            })
             .or_else(|| open_session_macs.first().cloned());
-        drop(sessions_guard);
 
         let saved_before = self.saved.lock().map(|g| g.clone()).unwrap_or_default();
 
@@ -1462,6 +1505,7 @@ fn handle_session_error_locked(
         if let Some(dead) = map.remove(key) {
             dead.session.close();
         }
+        state.sync_sessions_ui_cache(map);
         if in_group && !is_auracast {
             let msg = partyboost_firmware_lock_message(&speaker_name);
             state.push_log(
@@ -1624,8 +1668,8 @@ async fn build_readonly_detail_dto(state: &AppState, ble_mac: &str) -> Result<Sp
 }
 
 /// Garante uma sessão BLE GATT aberta para `ble_mac` dentro da `HashMap` multi-sessão.
-/// NUNCA fecha as sessões abertas de outras caixas (permite manter Boombox 3 + Xtreme 4 ou
-/// Xtreme 4 + Flip 7 abertas simultaneamente, exatamente como validado nos Testes #5, #6 e #7B).
+/// NUNCA fecha as sessões abertas de outras caixas E NUNCA segura `state.sessions` durante
+/// `JblSpeakerSession::connect()` / `read_full_info()` — evitando qualquer travamento da UI ou Ctrl+R!
 async fn ensure_session<'a>(
     state: &'a AppState,
     ble_mac: &str,
@@ -1633,24 +1677,42 @@ async fn ensure_session<'a>(
     let (resolved_mac, is_random, known_pid, mid, known_classic, known_crc) =
         find_known_meta(state, ble_mac);
 
-    let mut guard = state.sessions.lock().await;
-    if let Some(existing_key) = find_session_key_in_map(
-        &guard,
-        &resolved_mac,
-        known_pid,
-        known_crc,
-        known_classic.as_deref(),
-    ) {
-        if let Ok(mut fk) = state.focused_key.lock() {
-            *fk = Some(existing_key.clone());
+    // Fase 1 (lock de microssegundos): reutiliza sessão viva ou descarta handle zumbi antes de soltar o lock
+    let open_count = {
+        let mut guard = state.sessions.lock().await;
+        if let Some(existing_key) = find_session_key_in_map(
+            &guard,
+            &resolved_mac,
+            known_pid,
+            known_crc,
+            known_classic.as_deref(),
+        ) {
+            let still_alive = guard
+                .get(&existing_key)
+                .map(|a| a.session.is_connected())
+                .unwrap_or(false);
+            if still_alive {
+                if let Ok(mut fk) = state.focused_key.lock() {
+                    *fk = Some(existing_key.clone());
+                }
+                return Ok((guard, existing_key));
+            }
+            if let Some(stale) = guard.remove(&existing_key) {
+                state.push_log(
+                    "INFO",
+                    &stale.ble_mac,
+                    "Sessao BLE zumbi/desconectada removida antes de reconectar",
+                );
+                stale.session.close();
+                state.sync_sessions_ui_cache(&guard);
+            }
         }
-        return Ok((guard, existing_key));
-    }
+        guard.len()
+    };
 
     let addr =
         parse_mac_str(&resolved_mac).ok_or_else(|| format!("MAC BLE invalido: {}", resolved_mac))?;
 
-    let open_count = guard.len();
     state.push_log(
         "INFO",
         &resolved_mac,
@@ -1661,64 +1723,82 @@ async fn ensure_session<'a>(
         ),
     );
 
-    let mut session = JblSpeakerSession::connect(addr, is_random, known_pid)
-        .await
-        .map_err(|e| {
-            state.push_log("ERR", &resolved_mac, format!("Falha GATT: {e}"));
-            format!("{e}")
-        })?;
+    // Fase 2 (100% FORA do mutex `state.sessions` + teto global de 14s!):
+    // Se uma caixa estiver com BLE silencioso/travado, a UI, Ctrl+R e outras caixas continuam 100% livres!
+    let connect_result = tokio::time::timeout(Duration::from_secs(14), async {
+        let mut session = JblSpeakerSession::connect(addr, is_random, known_pid)
+            .await
+            .map_err(|e| format!("{e}"))?;
 
-    let info = match session.read_full_info().await {
-        Ok(i) => i,
-        Err(e) => {
-            session.close();
-            state.push_log("ERR", &resolved_mac, format!("Falha read_full_info: {e}"));
-            return Err(format!("{e}"));
+        let info = match session.read_full_info().await {
+            Ok(i) => i,
+            Err(e) => {
+                session.close();
+                return Err(format!("Falha read_full_info: {e}"));
+            }
+        };
+
+        let resolved_pid = info.pid.or(known_pid).unwrap_or(0);
+        let eq_engine = lookup_product(resolved_pid)
+            .map(|s| s.eq_engine)
+            .unwrap_or(EqEngine::None);
+
+        let mut simple_eq = None;
+        let mut adv_eq = None;
+        let mut adv7_eq = None;
+        match eq_engine {
+            EqEngine::Simple3Band => {
+                if let Ok((st, frames)) = session.read_simple_eq().await {
+                    state.push_log(
+                        "RX",
+                        &resolved_mac,
+                        format!("SimpleEQ: {}", format_frames_hex(&frames)),
+                    );
+                    simple_eq = st;
+                }
+            }
+            EqEngine::Advanced5BandBiquad => {
+                if let Ok((st, frames)) = session.read_advanced_eq().await {
+                    state.push_log(
+                        "RX",
+                        &resolved_mac,
+                        format!("AdvEQ 5B: {}", format_frames_hex(&frames)),
+                    );
+                    adv_eq = st;
+                }
+            }
+            EqEngine::Advanced7BandFloat => {
+                if let Ok((st, frames)) = session.read_flip7_eq().await {
+                    state.push_log(
+                        "RX",
+                        &resolved_mac,
+                        format!("AdvEQ 7B: {}", format_frames_hex(&frames)),
+                    );
+                    adv7_eq = st;
+                }
+            }
+            EqEngine::None => {}
+        }
+
+        Ok((session, info, simple_eq, adv_eq, adv7_eq))
+    })
+    .await;
+
+    let (session, info, simple_eq, adv_eq, adv7_eq) = match connect_result {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(msg)) => {
+            state.push_log("ERR", &resolved_mac, format!("Falha GATT: {msg}"));
+            return Err(msg);
+        }
+        Err(_) => {
+            let msg = "Timeout ao conectar BLE GATT (caixa silenciosa no BLE — aperte qualquer botão na caixa ou religue para acordar o BLE)".to_string();
+            state.push_log("ERR", &resolved_mac, &msg);
+            return Err(msg);
         }
     };
 
     let resolved_pid = info.pid.or(known_pid).unwrap_or(0);
     let resolved_mid = info.mid.unwrap_or(mid);
-    let eq_engine = lookup_product(resolved_pid)
-        .map(|s| s.eq_engine)
-        .unwrap_or(EqEngine::None);
-
-    let mut simple_eq = None;
-    let mut adv_eq = None;
-    let mut adv7_eq = None;
-    match eq_engine {
-        EqEngine::Simple3Band => {
-            if let Ok((st, frames)) = session.read_simple_eq().await {
-                state.push_log(
-                    "RX",
-                    &resolved_mac,
-                    format!("SimpleEQ: {}", format_frames_hex(&frames)),
-                );
-                simple_eq = st;
-            }
-        }
-        EqEngine::Advanced5BandBiquad => {
-            if let Ok((st, frames)) = session.read_advanced_eq().await {
-                state.push_log(
-                    "RX",
-                    &resolved_mac,
-                    format!("AdvEQ 5B: {}", format_frames_hex(&frames)),
-                );
-                adv_eq = st;
-            }
-        }
-        EqEngine::Advanced7BandFloat => {
-            if let Ok((st, frames)) = session.read_flip7_eq().await {
-                state.push_log(
-                    "RX",
-                    &resolved_mac,
-                    format!("AdvEQ 7B: {}", format_frames_hex(&frames)),
-                );
-                adv7_eq = st;
-            }
-        }
-        EqEngine::None => {}
-    }
 
     let eff_classic = info.classic_mac.as_deref().or(known_classic.as_deref());
     let eff_crc = known_crc
@@ -1778,7 +1858,8 @@ async fn ensure_session<'a>(
         *lp = Some(Instant::now());
     }
 
-    // Se por acaso havia entrada antiga sob outra chave de mesmo dispositivo, substitui sem tocar nas outras caixas
+    // Fase 3 (lock de microssegundos): registra a sessão pronta no HashMap e atualiza o cache de UI
+    let mut guard = state.sessions.lock().await;
     if let Some(old) = guard.insert(
         canon_key.clone(),
         ActiveSession {
@@ -1795,6 +1876,7 @@ async fn ensure_session<'a>(
     ) {
         old.session.close();
     }
+    state.sync_sessions_ui_cache(&guard);
 
     if let Ok(mut fk) = state.focused_key.lock() {
         *fk = Some(canon_key.clone());
@@ -2066,6 +2148,7 @@ async fn disconnect_active_speaker(
         }
     }
     let next_focus = guard.keys().next().cloned();
+    state.sync_sessions_ui_cache(&guard);
     if let Ok(mut fk) = state.focused_key.lock() {
         if fk.as_ref().map(|k| !guard.contains_key(k)).unwrap_or(true) {
             *fk = next_focus;
@@ -2404,6 +2487,12 @@ async fn start_multi_group(
                 matches!(card.role, DeviceRole::Master | DeviceRole::Slave) || card.auracast_active;
             if in_group && !card.is_gatt_session_open && !card.is_ble_connectable {
                 firmware_locked.push(name);
+                continue;
+            }
+            if !card.is_gatt_session_open && !card.is_ble_connectable {
+                let reason = "BLE silencioso/indisponível agora (aperte um botão na caixa ou religue para acordar o BLE)";
+                state.push_log("INFO", mac, format!("Pulando {name} no grupo: {reason}"));
+                failed.push(format!("{name} ({reason})"));
                 continue;
             }
         }
@@ -2927,6 +3016,7 @@ async fn remove_saved_speaker(
                 old.session.close();
             }
         }
+        state.sync_sessions_ui_cache(&sessions_guard);
     }
 
     // 2) Remove de saved_devices.json (todas as entradas que batam com a mesma caixa fisica)
@@ -3675,8 +3765,13 @@ pub fn run() {
                                         act.last_info.role,
                                         act.auracast_active,
                                     ) {
-                                        match act.session.read_battery().await {
-                                            Ok(bat) => {
+                                        match tokio::time::timeout(
+                                            Duration::from_secs(4),
+                                            act.session.read_battery(),
+                                        )
+                                        .await
+                                        {
+                                            Ok(Ok(bat)) => {
                                                 act.last_info.battery = Some(bat);
                                                 st.update_saved_battery(
                                                     &act.ble_mac,
@@ -3686,7 +3781,7 @@ pub fn run() {
                                                     bat,
                                                 );
                                             }
-                                            Err(e) if e.is_session_dead() => {
+                                            Ok(Err(e)) if e.is_session_dead() => {
                                                 st.push_log(
                                                     "INFO",
                                                     &act.ble_mac,
@@ -3694,7 +3789,7 @@ pub fn run() {
                                                 );
                                                 dead_keys.push(k);
                                             }
-                                            Err(_) => {}
+                                            _ => {}
                                         }
                                     }
                                 }
@@ -3704,6 +3799,7 @@ pub fn run() {
                                     dead.session.close();
                                 }
                             }
+                            st.sync_sessions_ui_cache(&sg);
                             if let Ok(mut lp) = st.last_active_batt_poll.lock() {
                                 *lp = Some(Instant::now());
                             }
@@ -3717,19 +3813,11 @@ pub fn run() {
                         .and_then(|g| g.as_ref().map(|s| s.snapshot(BLE_TTL)))
                         .unwrap_or_default();
 
-                    let open_snaps: Vec<(String, u16, Option<String>, Option<BatteryReading>)> = {
-                        let sg = st.sessions.lock().await;
-                        sg.values()
-                            .map(|a| {
-                                (
-                                    a.ble_mac.clone(),
-                                    a.pid,
-                                    a.last_info.classic_mac.clone(),
-                                    a.last_info.battery,
-                                )
-                            })
-                            .collect()
-                    };
+                    let open_snaps: Vec<(String, u16, Option<String>, Option<BatteryReading>)> = st
+                        .snapshot_sessions_nonblocking()
+                        .into_iter()
+                        .map(|(_, mac, pid, _, info)| (mac, pid, info.classic_mac, info.battery))
+                        .collect();
 
                     if cfg.battery_alert_enabled {
                         // A) Verifica caixas JBL detectadas no BLE / sessões GATT abertas
@@ -4322,5 +4410,17 @@ mod tests {
         );
         assert!(is_owned_or_connected_speaker(&flip_slave, &[flip_saved.clone()], &empty_open));
         assert!(is_owned_or_connected_for_alert(&flip_slave, &[flip_saved], &empty_snaps));
+    }
+
+    #[tokio::test]
+    async fn build_snapshot_never_blocks_when_sessions_mutex_is_locked() {
+        let st = AppState::new();
+        // Simula outra task segurando `st.sessions` durante uma operacao BLE lenta
+        let _held_guard = st.sessions.lock().await;
+        let res = tokio::time::timeout(Duration::from_millis(250), st.build_snapshot()).await;
+        assert!(
+            res.is_ok(),
+            "build_snapshot() (Ctrl+R / UI refresh) NUNCA pode travar quando sessions estiver em uso!"
+        );
     }
 }
