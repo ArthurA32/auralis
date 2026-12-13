@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.4.0-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.4.0" />
+    <img src="https://img.shields.io/badge/Release-v1.4.1-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.4.1" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_%26_ARM64_Nativo-0078D4?style=for-the-badge&logo=windows" alt="Windows x64 e ARM64 Nativo" />
@@ -32,7 +32,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/⬇️_BAIXAR_AURALIS_v1.4.0_(UNIVERSAL_x64_+_ARM64_•_8,18_MB)-DFC08E?style=for-the-badge&logo=windows&logoColor=08090B" alt="Baixar Auralis v1.4.0 Universal" />
+    <img src="https://img.shields.io/badge/⬇️_BAIXAR_AURALIS_v1.4.1_(UNIVERSAL_x64_+_ARM64_•_8,18_MB)-DFC08E?style=for-the-badge&logo=windows&logoColor=08090B" alt="Baixar Auralis v1.4.1 Universal" />
   </a>
 </p>
 
@@ -64,8 +64,9 @@ Quer tocar uma caixa antiga (**PartyBoost**, ex.: Boombox 3 / Charge 5 / Flip 6)
 
 ---
 
-## 🆕 Novidades da Versão v1.4.0 (Build #12)
+## 🆕 Novidades das Versões v1.4.0 & v1.4.1 (Build #13)
 
+- 🛡️ **Hotfix Crítico v1.4.1 (Fim do Travamento BLE / `Ctrl+R`):** corrigido um deadlock onde uma caixa com BLE silencioso travava o driver WinRT indefinidamente segurando o lock de sessões BLE (congelando botões e `Ctrl+R` enquanto o Audio Sync seguia ativo). Agora todas as chamadas WinRT GATT possuem timeout rígido + `op.Cancel()`, a abertura BLE roda 100% fora do lock global, `build_snapshot()` é não-bloqueante (`< 5 ms`) e a interface conta com watchdog anti-congelamento.
 - 🎚️ **Audio Sync Integrado (`crates/jbl-audio-sync`):** toque juntas **caixas de gerações e protocolos incompatíveis** ao mesmo tempo no PC (ex.: **JBL Boombox 3** via Bluetooth Classic + par **Auracast Xtreme 4 & Flip 7** = **3 caixas sincronizadas em fase**!), com atraso ajustável de **1 ms** sem estalos, reamostrador **Hermite 4-pontos**, **Anti-Drift PI (ASRC)**, **Ponte Virtual FxSound em 1 clique** e **Volume Dual AVRCP** sincronizado com os botões `+ / -` das caixas!
 - 💻 **Suporte Nativo Windows ARM64 + Instalador Universal Único (`Auralis_Setup_Universal.exe` — 8,18 MB):** um único instalador que **autodetecta automaticamente a CPU** via Win32 (`IsWow64Process2`), instalando o binário **100% nativo** para **Windows x64 (Intel/AMD)** ou **Windows ARM64 (Snapdragon / Galaxy Book Go / Copilot+ PCs)** — sem emulação e sem precisar escolher arquivo!
 - 🛡️ **Filtro Anti-Vizinhos (Prédios, Ruas e Lojas) + Menu `+ Próximas`:** agora `"Minhas Caixas"`, o arquivo salvo e os alertas de bateria **só adicionam automaticamente caixas conectadas no Bluetooth do Windows** (mantendo suas caixas já salvas para o Multi-Caixa *Slave*). Caixas de vizinhos ficam **100% ignoradas** — e se você quiser adicionar manualmente uma 2ª caixa *Slave* sem conectar A2DP, basta abrir o menu discreto **`+ Próximas`**.
@@ -92,7 +93,7 @@ O objetivo do **Auralis** é direto: **abrir instantaneamente num painel compact
 
 Baixe o **Instalador Universal Oficial** diretamente pela página de Releases do GitHub:
 
-👉 **[Baixar Auralis v1.4.0 Oficial (`Auralis_Setup_Universal.exe` — 8,18 MB)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Baixar Auralis v1.4.1 Oficial (`Auralis_Setup_Universal.exe` — 8,18 MB)](https://github.com/ArthurA32/auralis/releases/latest)**
 
 - **Instalador Universal Inteligente (`Auralis_Setup_Universal.exe` — `8,18 MB`):**
   - **Autodetecção nativa de arquitetura (`x64` vs `ARM64`):** usa a API Win32 `kernel32::IsWow64Process2` (com fallback `PROCESSOR_ARCHITEW6432`) para instalar automaticamente o binário **x64 nativo (`PE 0x8664`)** em PCs Intel/AMD ou **ARM64 nativo (`PE 0xAA64`)** em notebooks Snapdragon (testado em silício real no **Samsung Galaxy Book Go Snapdragon 7c Gen 2**);
@@ -104,7 +105,7 @@ Baixe o **Instalador Universal Oficial** diretamente pela página de Releases do
 - **Requisitos:** Windows 10/11 (**x64** ou **ARM64**) com adaptador Bluetooth 4.0+ / 5.x (validado em Intel AX210 x64 e Qualcomm Snapdragon 7c Gen 2 ARM64).
 
 > 🛡️ **Aviso sobre o Windows SmartScreen:** por ser um projeto gratuito e independente sem certificado comercial pago, o Windows pode exibir a tela azul *"O Windows protegeu o computador"* no primeiro uso (*Mais informações → Executar assim mesmo*). **100% do código-fonte está aberto neste repositório** para auditoria ou compilação própria, e você pode conferir o hash oficial do instalador:
-> - **`Auralis_Setup_Universal.exe` (v1.4.0) SHA-256:** `9E1E9E171582F7D95F532E416A182D6E1A5AF495BFDB34EF9B97105BDE2F27CA`
+> - **`Auralis_Setup_Universal.exe` (v1.4.1) SHA-256:** `424A5FCE8E8F8448452511114628351C5405F632FD61F15A00ED3FB6A0AF362A`
 
 ---
 
@@ -285,7 +286,7 @@ Encontrou algum problema ou testou uma caixa da geração 2025/2026+ (**Boombox 
 
 - **Criador & Idealizador:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))**
 - **Engenharia & Automação:** **Antigravity**
-- **Versão Vigente:** **v1.4.0 Oficial (Build #12)** (`Auralis_Setup_Universal.exe` — Windows x64 & ARM64 Nativo)
+- **Versão Vigente:** **v1.4.1 Oficial (Build #13)** (`Auralis_Setup_Universal.exe` — Windows x64 & ARM64 Nativo)
 - **Distribuição:** **100% Gratuito** para a comunidade.
 
 > **Aviso Legal:** *Auralis* é um projeto independente de código aberto, sem afiliação, patrocínio ou endosso da Harman International ou JBL.

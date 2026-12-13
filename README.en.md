@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.4.0-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.4.0" />
+    <img src="https://img.shields.io/badge/Release-v1.4.1-DFC08E?style=for-the-badge&logo=github&logoColor=08090B" alt="Release v1.4.1" />
   </a>
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
     <img src="https://img.shields.io/badge/Windows-x64_%26_ARM64_Native-0078D4?style=for-the-badge&logo=windows" alt="Windows x64 and ARM64 Native" />
@@ -33,7 +33,7 @@
 
 <p align="center">
   <a href="https://github.com/ArthurA32/auralis/releases/latest">
-    <img src="https://img.shields.io/badge/⬇️_DOWNLOAD_AURALIS_v1.4.0_(UNIVERSAL_x64_+_ARM64_•_8.18_MB)-DFC08E?style=for-the-badge&logo=windows&logoColor=08090B" alt="Download Auralis v1.4.0 Universal" />
+    <img src="https://img.shields.io/badge/⬇️_DOWNLOAD_AURALIS_v1.4.1_(UNIVERSAL_x64_+_ARM64_•_8.18_MB)-DFC08E?style=for-the-badge&logo=windows&logoColor=08090B" alt="Download Auralis v1.4.1 Universal" />
   </a>
 </p>
 
@@ -65,7 +65,7 @@ Want to play an older **PartyBoost** speaker (e.g., Boombox 3 / Charge 5 / Flip 
 
 ## 📥 Download, Universal Installer & Security Verification
 
-👉 **[Download Auralis v1.4.0 (`Auralis_Setup_Universal.exe` — 8.18 MB)](https://github.com/ArthurA32/auralis/releases/latest)**
+👉 **[Download Auralis v1.4.1 (`Auralis_Setup_Universal.exe` — 8.18 MB)](https://github.com/ArthurA32/auralis/releases/latest)**
 
 - **Single Universal Installer (`x64` + `ARM64`):** automatically detects your CPU via Win32 `kernel32::IsWow64Process2` and installs the **100% native** binary:
   - **Windows x64 (`PE 0x8664`)** on Intel / AMD PCs;
@@ -75,7 +75,8 @@ Want to play an older **PartyBoost** speaker (e.g., Boombox 3 / Charge 5 / Flip 
 - **Built-in GitHub Auto-Updater:** checks releases without API rate-limit failures (`HTTP 403` fallback), verifies SHA-256, and upgrades silently via `/UPDATE /AUTO_RESTART`.
 
 > 🛡️ **Windows SmartScreen Note:** Because Auralis is a free, independent open-source project without a paid commercial code-signing certificate, Windows Defender SmartScreen may show a blue *"Windows protected your PC"* prompt on first run (*More info → Run anyway*). **100% of the source code is public in this repository** — you can audit it, compile it yourself with `cargo build`, or verify the official release hash:
-> - **`Auralis_Setup_Universal.exe` (v1.4.0) SHA-256:** `9E1E9E171582F7D95F532E416A182D6E1A5AF495BFDB34EF9B97105BDE2F27CA`
+> - **`Auralis_Setup_Universal.exe` (v1.4.1) SHA-256:** `424A5FCE8E8F8448452511114628351C5405F632FD61F15A00ED3FB6A0AF362A`
+> - **v1.4.1 Reliability Hotfix:** eliminated an infinite BLE/UI freeze caused by unbounded WinRT GATT calls holding the async session lock (`op.Cancel()` timeouts + lock-free snapshot refresh + 18s UI watchdog).
 
 ---
 
@@ -150,6 +151,6 @@ cargo build --release --target aarch64-pc-windows-msvc -p jbl-desktop
 ## 👨‍💻 Author & Disclaimer
 
 - **Creator:** **Arthur ([@ArthurA32](https://github.com/ArthurA32))** | **Engineering & Automation:** Antigravity
-- **Current Release:** **v1.4.0 (Build #12)** — 100% Free & Open Source.
+- **Current Release:** **v1.4.1 (Build #13)** — 100% Free & Open Source.
 
 > **Disclaimer:** *Auralis* is an independent open-source project and is not affiliated with, sponsored by, or endorsed by Harman International or JBL.
